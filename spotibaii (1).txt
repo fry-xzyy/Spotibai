@@ -1,0 +1,3622 @@
+local fn = cloneref or function(arg)
+	return arg
+end
+
+local HttpService = fn(game:GetService("HttpService"))
+local CoreGui = fn(game:GetService("CoreGui"))
+local Players = fn(game:GetService("Players"))
+local TweenService = fn(game:GetService("TweenService"))
+local SoundService = fn(game:GetService("SoundService"))
+local Workspace = fn(game:GetService("Workspace"))
+local UserInputService = fn(game:GetService("UserInputService"))
+local GuiService = fn(game:GetService("GuiService"))
+
+if getgenv().YMP and CoreGui:FindFirstChild("Spotibaiui") then
+	return
+end
+getgenv().YMP = true
+
+local LocalPlayer = Players.LocalPlayer
+local userId = LocalPlayer.UserId
+local currentCamera = Workspace.CurrentCamera
+
+local requestAsync = request or http_request or syn_request or (syn and syn.request) or (http and http.request) or (fluxus and fluxus.request) or (http and http.request_async)
+
+local function YmpRequest(...)
+	return requestAsync(...)
+end
+
+local leftLibMode, currentTrackQueue, currentQueueIndex = "Playlists", {}, 0
+
+local env = getgenv()
+for _, fname in ipairs({ "writefile", "readfile", "isfile", "delfile", "listfiles", "makefolder", "isfolder", "delfolder", "getcustomasset" }) do
+	if type(env[fname] or _G[fname]) ~= "function" then
+		env.YMP = false
+		warn("[Spotibai] executor is missing: " .. fname)
+		return
+	end
+end
+if not requestAsync then
+	env.YMP = false
+	warn("[Spotibai] executor has no request function")
+	return
+end
+
+for _, dir in ipairs({
+	"YouTube Music Player",
+	"YouTube Music Player/Musics",
+	"YouTube Music Player/Videos",
+	"YouTube Music Player/Roblox IDS",
+	"YouTube Music Player/Local Audios",
+	"YouTube Music Player/Internal",
+	"YouTube Music Player/Internal/Cache",
+	"YouTube Music Player/Internal/Icons",
+}) do
+	if not isfolder(dir) then
+		makefolder(dir)
+	end
+end
+
+if not isfile("YouTube Music Player/Internal/Data.json") then
+	writefile("YouTube Music Player/Internal/Data.json", '[{"Key":"","Favorites":[]}]')
+end
+
+for _, v in ipairs(listfiles("YouTube Music Player/Internal/Cache")) do
+	if not string.find(v, "ABOUT CACHE.txt") then
+		pcall(delfile, v)
+	end
+end
+
+local function Corner(parent, radius, offset)
+	local c = parent:FindFirstChildOfClass("UICorner") or Instance.new("UICorner")
+	if offset == nil then
+		c.CornerRadius = UDim.new(0, radius)
+	else
+		c.CornerRadius = UDim.new(radius, offset)
+	end
+	c.Parent = parent
+	return c
+end
+
+local function Stroke(parent, r, g, b, thickness, transparency)
+	local s = parent:FindFirstChildOfClass("UIStroke") or Instance.new("UIStroke")
+	s.Color = Color3.fromRGB(r, g, b)
+	s.Thickness = thickness or 1
+	s.Transparency = transparency ~= nil and transparency or 0
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = parent
+	return s
+end
+
+local ICON_URLS = {
+	home = "https://img.icons8.com/ios-filled/96/ffffff/home.png",
+	search = "https://img.icons8.com/ios-filled/96/ffffff/search.png",
+	library = "https://img.icons8.com/ios-filled/96/ffffff/music-library.png",
+	equalizer = "https://img.icons8.com/ios-filled/96/ffffff/audio-wave.png",
+	shuffle = "https://img.icons8.com/ios-filled/96/ffffff/shuffle.png",
+	prev = "https://img.icons8.com/ios-filled/96/ffffff/skip-to-start.png",
+	next = "https://img.icons8.com/ios-filled/96/ffffff/end.png",
+	play = "https://img.icons8.com/ios-filled/96/ffffff/play.png",
+	pause = "https://img.icons8.com/ios-filled/96/ffffff/pause.png",
+	["repeat"] = "https://img.icons8.com/ios-filled/96/ffffff/repeat.png",
+	speaker = "https://img.icons8.com/ios-filled/96/ffffff/speaker.png",
+	mute = "https://img.icons8.com/ios-filled/96/ffffff/mute.png",
+	close = "https://img.icons8.com/ios-filled/96/ffffff/delete-sign.png",
+	download = "https://img.icons8.com/ios-filled/96/ffffff/download.png",
+	plus = "https://img.icons8.com/ios-filled/96/ffffff/plus-math.png",
+	back = "https://img.icons8.com/ios-filled/96/ffffff/back.png",
+	forward = "https://img.icons8.com/ios-filled/96/ffffff/forward.png",
+	minimize = "https://img.icons8.com/ios-filled/96/ffffff/minus-math.png",
+}
+
+local LoadedIconAssets = {}
+local FetchingIconAssets = {}
+local PendingIconTargets = {}
+
+local function SetIconImage(imgObj, iconName, tintColor)
+	if not imgObj or not iconName then return end
+	if tintColor then
+		imgObj.ImageColor3 = tintColor
+	end
+	imgObj:SetAttribute("SpotibaiDesiredIcon", iconName)
+
+	if LoadedIconAssets[iconName] then
+		imgObj.Image = LoadedIconAssets[iconName]
+		return
+	end
+
+	local path = "YouTube Music Player/Internal/Icons/ico_" .. iconName .. ".png"
+	if isfile(path) then
+		local okRead, existing = pcall(readfile, path)
+		if okRead and type(existing) == "string" and #existing > 80 then
+			local b1, b2, b3 = string.byte(existing, 1, 3)
+			if b1 == 137 and b2 == 80 and b3 == 78 then
+				local okA, asset = pcall(getcustomasset, path)
+				if okA and type(asset) == "string" and asset ~= "" then
+					LoadedIconAssets[iconName] = asset
+					imgObj.Image = asset
+					return
+				end
+			end
+		end
+		pcall(delfile, path)
+	end
+
+	PendingIconTargets[iconName] = PendingIconTargets[iconName] or {}
+	table.insert(PendingIconTargets[iconName], imgObj)
+	if FetchingIconAssets[iconName] then return end
+	FetchingIconAssets[iconName] = true
+
+	local url = ICON_URLS[iconName]
+	if not url then return end
+
+	task.spawn(function()
+		pcall(function()
+			local okHttp, bin = pcall(function() return game:HttpGet(url) end)
+			if not okHttp or type(bin) ~= "string" or #bin < 80 then
+				local okReq, reqRes = pcall(function() return YmpRequest({ Url = url, Method = "GET" }) end)
+				bin = okReq and type(reqRes) == "table" and (reqRes.Body or reqRes.body) or nil
+			end
+			if type(bin) == "string" and #bin >= 80 then
+				local b1, b2, b3 = string.byte(bin, 1, 3)
+				if b1 == 137 and b2 == 80 and b3 == 78 then
+					writefile(path, bin)
+					local okA, asset = pcall(getcustomasset, path)
+					if okA and type(asset) == "string" and asset ~= "" then
+						LoadedIconAssets[iconName] = asset
+						local list = PendingIconTargets[iconName]
+						if list then
+							for _, target in ipairs(list) do
+								if target and target.Parent and target:GetAttribute("SpotibaiDesiredIcon") == iconName then
+									target.Image = asset
+								end
+							end
+						end
+					end
+				end
+			end
+		end)
+		PendingIconTargets[iconName] = nil
+		FetchingIconAssets[iconName] = nil
+	end)
+end
+
+local function AttachButtonIcon(parentObj, iconName, sizePx, tintColor, xOffset, yOffset)
+	local img = Instance.new("ImageLabel")
+	img.Name = "BtnIcon"
+	img.AnchorPoint = Vector2.new(0.5, 0.5)
+	img.Position = UDim2.new(0.5, xOffset or 0, 0.5, yOffset or 0)
+	img.Size = UDim2.new(0, sizePx or 16, 0, sizePx or 16)
+	img.BackgroundTransparency = 1
+	img.ScaleType = Enum.ScaleType.Fit
+	img.Image = ""
+	img.ImageColor3 = tintColor or Color3.fromRGB(255, 255, 255)
+	img.Parent = parentObj
+	SetIconImage(img, iconName, tintColor)
+	return img
+end
+
+local function Draggable(obj, clampToScreen)
+	if not obj or not obj:IsA("GuiObject") then return end
+	local dragging = false
+	local dragInput = nil
+	local startPos = nil
+	local startObjPos = nil
+	obj:SetAttribute("Blocked", false)
+	obj:SetAttribute("Moved", false)
+
+	obj.InputBegan:Connect(function(input)
+		if dragging then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragInput = input
+			startPos = input.Position
+			startObjPos = obj.Position
+			obj:SetAttribute("Blocked", true)
+			obj:SetAttribute("Moved", false)
+			local conn
+			conn = input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					dragInput = nil
+					obj:SetAttribute("Blocked", false)
+					conn:Disconnect()
+				end
+			end)
+		end
+	end)
+
+	obj.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			if not dragInput then dragInput = input end
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput then
+			local delta = input.Position - startPos
+			if not obj:GetAttribute("Moved") and delta.Magnitude > 3 then
+				obj:SetAttribute("Moved", true)
+			end
+			local nx = startObjPos.X.Offset + delta.X
+			local ny = startObjPos.Y.Offset + delta.Y
+			if clampToScreen then
+				local sg = obj:FindFirstAncestorWhichIsA("ScreenGui")
+				if sg then
+					local vs = sg.AbsoluteSize
+					local as = obj.AbsoluteSize
+					local ap = obj.AnchorPoint
+					nx = math.clamp(nx, -startObjPos.X.Scale * vs.X + ap.X * as.X, (1 - startObjPos.X.Scale) * vs.X - (1 - ap.X) * as.X)
+					ny = math.clamp(ny, -startObjPos.Y.Scale * vs.Y + ap.Y * as.Y, (1 - startObjPos.Y.Scale) * vs.Y - (1 - ap.Y) * as.Y)
+				end
+			end
+			obj.Position = UDim2.new(startObjPos.X.Scale, nx, startObjPos.Y.Scale, ny)
+		end
+	end)
+end
+
+local function FormatTime(sec)
+	sec = math.max(0, math.floor(tonumber(sec) or 0))
+	return string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+end
+
+screenGui = Instance.new("ScreenGui")
+screenGui.Name = "Spotibaiui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.Parent = CoreGui
+
+local activeToast = nil
+local toastSeq = 0
+local function Notify(title, body, duration)
+	toastSeq += 1
+	local seq = toastSeq
+	if activeToast and activeToast.Parent then
+		activeToast:Destroy()
+		activeToast = nil
+	end
+	local toast = Instance.new("TextButton")
+	toast.AutoButtonColor = false
+	toast.Text = ""
+	toast.AnchorPoint = Vector2.new(0.5, 0)
+	toast.Position = UDim2.new(0.5, 0, 0, 14)
+	toast.Size = UDim2.new(0, 320, 0, 52)
+	toast.BackgroundColor3 = Color3.fromRGB(28, 31, 35)
+	toast.BackgroundTransparency = 0.08
+	toast.BorderSizePixel = 0
+	toast.ZIndex = 300
+	toast.ClipsDescendants = true
+	toast.Parent = screenGui
+	Corner(toast, 14)
+	Stroke(toast, 255, 255, 255, 1, 0.82)
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.new(0, 8, 0, 8)
+	dot.Position = UDim2.new(0, 14, 0, 14)
+	dot.BackgroundColor3 = Color3.fromRGB(148, 216, 22)
+	dot.BorderSizePixel = 0
+	dot.ZIndex = 301
+	dot.Parent = toast
+	Corner(dot, 4)
+
+	local tLabel = Instance.new("TextLabel")
+	tLabel.Size = UDim2.new(1, -38, 0, 18)
+	tLabel.Position = UDim2.new(0, 30, 0, 8)
+	tLabel.BackgroundTransparency = 1
+	tLabel.Text = tostring(title or "Spotibai - amiri")
+	tLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	tLabel.Font = Enum.Font.GothamBold
+	tLabel.TextSize = 13
+	tLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	tLabel.TextXAlignment = Enum.TextXAlignment.Left
+	tLabel.ZIndex = 301
+	tLabel.Parent = toast
+
+	local bLabel = Instance.new("TextLabel")
+	bLabel.Size = UDim2.new(1, -38, 0, 18)
+	bLabel.Position = UDim2.new(0, 30, 0, 26)
+	bLabel.BackgroundTransparency = 1
+	bLabel.Text = tostring(body or "")
+	bLabel.TextColor3 = Color3.fromRGB(190, 196, 204)
+	bLabel.Font = Enum.Font.Gotham
+	bLabel.TextSize = 11
+	bLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	bLabel.TextXAlignment = Enum.TextXAlignment.Left
+	bLabel.ZIndex = 301
+	bLabel.Parent = toast
+
+	activeToast = toast
+	toast.MouseButton1Click:Connect(function()
+		if toast and toast.Parent then toast:Destroy() end
+	end)
+	task.delay(duration or 3.5, function()
+		if seq == toastSeq and toast and toast.Parent then
+			toast:Destroy()
+		end
+	end)
+end
+
+local API_BASE = "https://ymp-api.ddns.net"
+local SpotibaiActiveTrackKind = "none"
+sound2 = Instance.new("Sound")
+sound2.Parent = SoundService
+sound2.Looped = false
+sound2.Volume = 1
+sound2.PlaybackSpeed = 1
+
+Equalizer = Instance.new("EqualizerSoundEffect")
+Equalizer.LowGain = 0
+Equalizer.MidGain = 0
+Equalizer.HighGain = 0
+Equalizer.Parent = sound2
+
+local downloadedHomeSound = nil
+Video = Instance.new("VideoFrame")
+Video.Visible = false
+Video.Volume = 1
+MiniVideo = Instance.new("VideoFrame")
+MiniVideo.Visible = false
+MiniVideo.Volume = 1
+
+local activeMedia = nil
+local isMediaActive = false
+local playMode = "Auto"
+local favoritesList = {}
+local MusicLibrary = {}
+local PlaylistsData = {}
+local CurrentPlaylistView = nil
+local CurrentSelectedSong = nil
+local CurrentPlayingSong = nil
+local MediaLocked = false
+local CurrentRequestId = 0
+
+pcall(function()
+	local d = HttpService:JSONDecode(readfile("YouTube Music Player/Internal/Data.json"))
+	if type(d) == "table" and d[1] and type(d[1].Favorites) == "table" then
+		favoritesList = d[1].Favorites
+	end
+end)
+
+local SyncAllHearts = nil
+local RefreshLibraryList = nil
+local SaveTrackMeta = nil
+
+local function SaveFavorites()
+	local favSnapshot = {}
+	for i, v in ipairs(favoritesList) do
+		favSnapshot[i] = v
+	end
+	task.spawn(function()
+		pcall(function()
+			local d = { { Key = "", Favorites = favSnapshot } }
+			if isfile("YouTube Music Player/Internal/Data.json") then
+				local ok, decoded = pcall(function() return HttpService:JSONDecode(readfile("YouTube Music Player/Internal/Data.json")) end)
+				if ok and type(decoded) == "table" and decoded[1] then
+					d = decoded
+					d[1].Favorites = favSnapshot
+				end
+			end
+			writefile("YouTube Music Player/Internal/Data.json", HttpService:JSONEncode(d))
+		end)
+	end)
+end
+
+local function IsFavorite(id)
+	id = tostring(id or "")
+	for _, v in ipairs(favoritesList) do
+		if tostring(v) == id then return true end
+	end
+	return false
+end
+
+local function ToggleFavorite(id, title, author, thumb, dur)
+	id = tostring(id or "")
+	if id == "" then return false end
+	local nowFav = false
+	local removed = false
+	for i, v in ipairs(favoritesList) do
+		if tostring(v) == id then
+			table.remove(favoritesList, i)
+			removed = true
+			break
+		end
+	end
+	if not removed then
+		table.insert(favoritesList, id)
+		nowFav = true
+		if SaveTrackMeta then
+			SaveTrackMeta(id, title, author, thumb, dur)
+		end
+	end
+	if SyncAllHearts then
+		SyncAllHearts(id, nowFav)
+	end
+	if leftLibMode == "Favorites" and RefreshLibraryList then
+		RefreshLibraryList()
+	end
+	SaveFavorites()
+	Notify(nowFav and "Added to Favorites" or "Removed from Favorites", title or id, 2)
+	return nowFav
+end
+
+local function SpotibaiStopOtherAudio(active)
+	for _, src in pairs({ sound2, downloadedHomeSound, Video, MiniVideo }) do
+		if src and src ~= active then
+			pcall(function()
+				if src:IsA("Sound") then
+					src:Stop()
+					src.TimePosition = 0
+				elseif src:IsA("VideoFrame") then
+					src:Pause()
+					src.TimePosition = 0
+				end
+			end)
+		end
+	end
+end
+
+local function SpotibaiGetActiveProgressSound()
+	if SpotibaiActiveTrackKind == "downloaded" and downloadedHomeSound and downloadedHomeSound.Parent and downloadedHomeSound.SoundId ~= "" then
+		return downloadedHomeSound
+	elseif SpotibaiActiveTrackKind == "builtin" and activeMedia and isMediaActive then
+		return activeMedia
+	end
+	if downloadedHomeSound and downloadedHomeSound.Parent and downloadedHomeSound.IsPlaying then
+		return downloadedHomeSound
+	end
+	if sound2 and sound2.IsPlaying then
+		return sound2
+	end
+	return nil
+end
+
+local function IsAnyTrackPlaying()
+	local s = SpotibaiGetActiveProgressSound()
+	return s ~= nil and s.IsPlaying
+end
+
+frame = Instance.new("Frame")
+frame.Name = "SpatialMainWindow"
+frame.AnchorPoint = Vector2.new(0.5, 0.5)
+frame.Size = UDim2.new(0, 1210, 0, 700)
+frame.Position = UDim2.new(0.5, 22, 0.5, 14)
+frame.BackgroundColor3 = Color3.fromRGB(28, 30, 34)
+frame.BackgroundTransparency = 0.08
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = screenGui
+Corner(frame, 24)
+Stroke(frame, 255, 255, 255, 1.2, 0.80)
+
+mainGrad = Instance.new("UIGradient")
+mainGrad.Rotation = 135
+mainGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(46, 49, 54)),
+	ColorSequenceKeypoint.new(0.55, Color3.fromRGB(28, 30, 34)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(36, 39, 44)),
+})
+mainGrad.Parent = frame
+Draggable(frame, false)
+
+uiScale = Instance.new("UIScale", frame)
+local function ResizeWindow()
+	local vs = currentCamera.ViewportSize
+	local maxScaleX = (vs.X - 48) / 1298
+	local maxScaleY = (vs.Y - 96) / 700
+	uiScale.Scale = math.clamp(math.min(maxScaleX, maxScaleY, 0.78), 0.42, 0.78)
+end
+currentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(ResizeWindow)
+ResizeWindow()
+
+DockContainer = Instance.new("Frame")
+DockContainer.Name = "FloatingLeftDock"
+DockContainer.Size = UDim2.new(0, 54, 0, 268)
+DockContainer.Position = UDim2.new(0, -66, 0.5, -134)
+DockContainer.BackgroundTransparency = 1
+DockContainer.Parent = frame
+
+DockPill = Instance.new("Frame")
+DockPill.Size = UDim2.new(0, 54, 0, 268)
+DockPill.Position = UDim2.new(0, 0, 0, 0)
+DockPill.BackgroundColor3 = Color3.fromRGB(40, 43, 48)
+DockPill.BackgroundTransparency = 0.14
+DockPill.BorderSizePixel = 0
+DockPill.Parent = DockContainer
+Corner(DockPill, 27)
+Stroke(DockPill, 255, 255, 255, 1, 0.80)
+
+local dockButtons = {}
+local dockIcons = {}
+local function MakeDockBtn(name, iconName, yPos, active)
+	local b = Instance.new("TextButton")
+	b.Name = name
+	b.Size = UDim2.new(0, 42, 0, 42)
+	b.Position = UDim2.new(0.5, -21, 0, yPos)
+	b.BackgroundColor3 = Color3.fromRGB(78, 82, 88)
+	b.BackgroundTransparency = active and 0.25 or 1
+	b.BorderSizePixel = 0
+	b.Text = ""
+	b.Parent = DockPill
+	Corner(b, 21)
+	local clr = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(186, 192, 200)
+	dockIcons[name] = AttachButtonIcon(b, iconName, 22, clr)
+	dockButtons[name] = b
+	return b
+end
+
+local DockHome = MakeDockBtn("Home", "home", 14, true)
+local DockSearch = MakeDockBtn("Search", "search", 80, false)
+local DockLibrary = MakeDockBtn("Library", "library", 146, false)
+local DockEq = MakeDockBtn("Equalizer", "equalizer", 212, false)
+
+local function SetActiveDock(activeBtn)
+	for name, btn in pairs(dockButtons) do
+		local isAct = (btn == activeBtn)
+		btn.BackgroundTransparency = isAct and 0.25 or 1
+		if dockIcons[name] then
+			dockIcons[name].ImageColor3 = isAct and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(186, 192, 200)
+		end
+	end
+end
+
+imageButton = Instance.new("ImageButton")
+imageButton.Name = "MinimizedPill"
+imageButton.Size = UDim2.new(0, 266, 0, 58)
+imageButton.AnchorPoint = Vector2.new(0, 0.5)
+imageButton.Position = UDim2.new(0, 16, 0.42, 0)
+imageButton.BackgroundColor3 = Color3.fromRGB(28, 30, 34)
+imageButton.BackgroundTransparency = 0.08
+imageButton.AutoButtonColor = false
+imageButton.ClipsDescendants = true
+imageButton.Visible = false
+imageButton.Parent = screenGui
+Corner(imageButton, 29)
+Stroke(imageButton, 148, 216, 22, 1.5, 0.25)
+Draggable(imageButton, true)
+
+MiniCardCover = Instance.new("ImageLabel")
+MiniCardCover.Size = UDim2.new(0, 42, 0, 42)
+MiniCardCover.Position = UDim2.new(0, 8, 0.5, -21)
+MiniCardCover.BackgroundColor3 = Color3.fromRGB(45, 48, 52)
+MiniCardCover.ScaleType = Enum.ScaleType.Crop
+MiniCardCover.Image = ""
+MiniCardCover.Parent = imageButton
+Corner(MiniCardCover, 21)
+
+MiniCardTitle = Instance.new("TextLabel")
+MiniCardTitle.Size = UDim2.new(1, -118, 0, 18)
+MiniCardTitle.Position = UDim2.new(0, 58, 0, 11)
+MiniCardTitle.BackgroundTransparency = 1
+MiniCardTitle.ClipsDescendants = true
+MiniCardTitle.Text = "Spotibai - amiri"
+MiniCardTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+MiniCardTitle.TextWrapped = false
+MiniCardTitle.TextTruncate = Enum.TextTruncate.AtEnd
+MiniCardTitle.TextSize = 13
+MiniCardTitle.Font = Enum.Font.GothamBold
+MiniCardTitle.TextXAlignment = Enum.TextXAlignment.Left
+MiniCardTitle.Parent = imageButton
+
+MiniCardSub = Instance.new("TextLabel")
+MiniCardSub.Size = UDim2.new(1, -118, 0, 16)
+MiniCardSub.Position = UDim2.new(0, 58, 0, 30)
+MiniCardSub.BackgroundTransparency = 1
+MiniCardSub.ClipsDescendants = true
+MiniCardSub.Text = "Tap to expand"
+MiniCardSub.TextColor3 = Color3.fromRGB(175, 180, 188)
+MiniCardSub.TextWrapped = false
+MiniCardSub.TextTruncate = Enum.TextTruncate.AtEnd
+MiniCardSub.TextSize = 11
+MiniCardSub.Font = Enum.Font.Gotham
+MiniCardSub.TextXAlignment = Enum.TextXAlignment.Left
+MiniCardSub.Parent = imageButton
+
+MiniCardTime = Instance.new("TextLabel")
+MiniCardTime.Size = UDim2.new(0, 48, 0, 18)
+MiniCardTime.Position = UDim2.new(1, -56, 0.5, -9)
+MiniCardTime.BackgroundTransparency = 1
+MiniCardTime.Text = "00:00"
+MiniCardTime.TextColor3 = Color3.fromRGB(148, 216, 22)
+MiniCardTime.Font = Enum.Font.GothamBold
+MiniCardTime.TextSize = 11
+MiniCardTime.TextXAlignment = Enum.TextXAlignment.Right
+MiniCardTime.Parent = imageButton
+
+LeftSidebar = Instance.new("Frame")
+LeftSidebar.Name = "LeftSidebar"
+LeftSidebar.Position = UDim2.new(0, 16, 0, 16)
+LeftSidebar.Size = UDim2.new(0, 304, 1, -112)
+LeftSidebar.BackgroundTransparency = 1
+LeftSidebar.Parent = frame
+
+ProfileCard = Instance.new("Frame")
+ProfileCard.Name = "ProfileCard"
+ProfileCard.Size = UDim2.new(1, 0, 0, 58)
+ProfileCard.BackgroundColor3 = Color3.fromRGB(48, 51, 56)
+ProfileCard.BackgroundTransparency = 0.25
+ProfileCard.BorderSizePixel = 0
+ProfileCard.Parent = LeftSidebar
+Corner(ProfileCard, 16)
+Stroke(ProfileCard, 255, 255, 255, 1, 0.88)
+
+ProfileAvatar = Instance.new("ImageLabel")
+ProfileAvatar.Size = UDim2.new(0, 38, 0, 38)
+ProfileAvatar.Position = UDim2.new(0, 12, 0.5, -19)
+ProfileAvatar.BackgroundColor3 = Color3.fromRGB(36, 40, 46)
+ProfileAvatar.Image = "rbxassetid://106804518898726"
+ProfileAvatar.Parent = ProfileCard
+Corner(ProfileAvatar, 19)
+Stroke(ProfileAvatar, 255, 255, 255, 1, 0.72)
+
+task.spawn(function()
+	pcall(function()
+		local thumb = Players:GetUserThumbnailAsync(userId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+		if thumb and thumb ~= "" then
+			ProfileAvatar.Image = thumb
+		end
+	end)
+end)
+
+ProfileName = Instance.new("TextLabel")
+ProfileName.Size = UDim2.new(1, -64, 0, 18)
+ProfileName.Position = UDim2.new(0, 58, 0, 11)
+ProfileName.BackgroundTransparency = 1
+ProfileName.Text = LocalPlayer.DisplayName or LocalPlayer.Name
+ProfileName.TextColor3 = Color3.fromRGB(255, 255, 255)
+ProfileName.Font = Enum.Font.GothamBold
+ProfileName.TextSize = 13
+ProfileName.TextXAlignment = Enum.TextXAlignment.Left
+ProfileName.TextTruncate = Enum.TextTruncate.AtEnd
+ProfileName.Parent = ProfileCard
+
+ProfileSub = Instance.new("TextLabel")
+ProfileSub.Size = UDim2.new(1, -64, 0, 15)
+ProfileSub.Position = UDim2.new(0, 58, 0, 30)
+ProfileSub.BackgroundTransparency = 1
+ProfileSub.Text = "Pro Listener"
+ProfileSub.TextColor3 = Color3.fromRGB(185, 191, 198)
+ProfileSub.Font = Enum.Font.Gotham
+ProfileSub.TextSize = 11
+ProfileSub.TextXAlignment = Enum.TextXAlignment.Left
+ProfileSub.Parent = ProfileCard
+
+LibraryCard = Instance.new("Frame")
+LibraryCard.Name = "LibraryCard"
+LibraryCard.Position = UDim2.new(0, 0, 0, 68)
+LibraryCard.Size = UDim2.new(1, 0, 1, -68)
+LibraryCard.BackgroundColor3 = Color3.fromRGB(52, 55, 61)
+LibraryCard.BackgroundTransparency = 0.25
+LibraryCard.BorderSizePixel = 0
+LibraryCard.Parent = LeftSidebar
+Corner(LibraryCard, 18)
+Stroke(LibraryCard, 255, 255, 255, 1, 0.88)
+
+libHeaderIcon = Instance.new("ImageLabel")
+libHeaderIcon.Position = UDim2.new(0, 14, 0, 16)
+libHeaderIcon.Size = UDim2.new(0, 19, 0, 19)
+libHeaderIcon.BackgroundTransparency = 1
+libHeaderIcon.ScaleType = Enum.ScaleType.Fit
+libHeaderIcon.Parent = LibraryCard
+SetIconImage(libHeaderIcon, "library", Color3.fromRGB(240, 243, 247))
+
+LibTitle = Instance.new("TextLabel")
+LibTitle.Position = UDim2.new(0, 39, 0, 13)
+LibTitle.Size = UDim2.new(1, -114, 0, 24)
+LibTitle.BackgroundTransparency = 1
+LibTitle.Text = "Your Library"
+LibTitle.TextColor3 = Color3.fromRGB(245, 245, 245)
+LibTitle.Font = Enum.Font.GothamBold
+LibTitle.TextSize = 17
+LibTitle.TextXAlignment = Enum.TextXAlignment.Left
+LibTitle.Parent = LibraryCard
+
+NewPlaylistButton = Instance.new("TextButton")
+NewPlaylistButton.Name = "NewPlaylistBtn"
+NewPlaylistButton.Size = UDim2.new(0, 26, 0, 26)
+NewPlaylistButton.Position = UDim2.new(1, -64, 0, 12)
+NewPlaylistButton.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+NewPlaylistButton.BackgroundTransparency = 0.92
+NewPlaylistButton.Text = ""
+NewPlaylistButton.Parent = LibraryCard
+Corner(NewPlaylistButton, 13)
+AttachButtonIcon(NewPlaylistButton, "plus", 13, Color3.fromRGB(235, 238, 242))
+
+RefreshLibBtn = Instance.new("TextButton")
+RefreshLibBtn.Name = "RefreshLibBtn"
+RefreshLibBtn.Size = UDim2.new(0, 26, 0, 26)
+RefreshLibBtn.Position = UDim2.new(1, -34, 0, 12)
+RefreshLibBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+RefreshLibBtn.BackgroundTransparency = 0.92
+RefreshLibBtn.Text = ""
+RefreshLibBtn.Parent = LibraryCard
+Corner(RefreshLibBtn, 13)
+AttachButtonIcon(RefreshLibBtn, "forward", 13, Color3.fromRGB(235, 238, 242))
+
+LibFilterRow = Instance.new("Frame")
+LibFilterRow.Position = UDim2.new(0, 12, 0, 44)
+LibFilterRow.Size = UDim2.new(1, -24, 0, 34)
+LibFilterRow.BackgroundTransparency = 1
+LibFilterRow.Parent = LibraryCard
+
+libFilterLay = Instance.new("UIListLayout")
+libFilterLay.FillDirection = Enum.FillDirection.Horizontal
+libFilterLay.Padding = UDim.new(0, 6)
+libFilterLay.Parent = LibFilterRow
+
+leftLibMode = "Playlists"
+local libTabBtns = {}
+
+FilterBoxWrap = Instance.new("Frame")
+FilterBoxWrap.Position = UDim2.new(0, 12, 0, 86)
+FilterBoxWrap.Size = UDim2.new(1, -24, 0, 32)
+FilterBoxWrap.BackgroundColor3 = Color3.fromRGB(36, 39, 43)
+FilterBoxWrap.BackgroundTransparency = 0.35
+FilterBoxWrap.BorderSizePixel = 0
+FilterBoxWrap.Parent = LibraryCard
+Corner(FilterBoxWrap, 10)
+
+filterIcon = Instance.new("ImageLabel")
+filterIcon.Position = UDim2.new(0, 10, 0.5, -7)
+filterIcon.Size = UDim2.new(0, 14, 0, 14)
+filterIcon.BackgroundTransparency = 1
+filterIcon.ScaleType = Enum.ScaleType.Fit
+filterIcon.Parent = FilterBoxWrap
+SetIconImage(filterIcon, "search", Color3.fromRGB(160, 166, 174))
+
+LibFilterBox = Instance.new("TextBox")
+LibFilterBox.Position = UDim2.new(0, 30, 0, 0)
+LibFilterBox.Size = UDim2.new(1, -36, 1, 0)
+LibFilterBox.BackgroundTransparency = 1
+LibFilterBox.BorderSizePixel = 0
+LibFilterBox.Text = ""
+LibFilterBox.PlaceholderText = "Filter library..."
+LibFilterBox.PlaceholderColor3 = Color3.fromRGB(160, 166, 174)
+LibFilterBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+LibFilterBox.Font = Enum.Font.Gotham
+LibFilterBox.TextSize = 13
+LibFilterBox.TextXAlignment = Enum.TextXAlignment.Left
+LibFilterBox.ClearTextOnFocus = false
+LibFilterBox.Parent = FilterBoxWrap
+
+LeftLibScroll = Instance.new("ScrollingFrame")
+LeftLibScroll.Name = "LeftLibScroll"
+LeftLibScroll.Position = UDim2.new(0, 10, 0, 126)
+LeftLibScroll.Size = UDim2.new(1, -20, 1, -136)
+LeftLibScroll.BackgroundTransparency = 1
+LeftLibScroll.BorderSizePixel = 0
+LeftLibScroll.ScrollBarThickness = 2
+LeftLibScroll.ScrollBarImageColor3 = Color3.fromRGB(190, 195, 200)
+LeftLibScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+LeftLibScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+LeftLibScroll.Parent = LibraryCard
+
+leftLibLayout = Instance.new("UIListLayout")
+leftLibLayout.Padding = UDim.new(0, 8)
+leftLibLayout.SortOrder = Enum.SortOrder.LayoutOrder
+leftLibLayout.Parent = LeftLibScroll
+
+CenterStage = Instance.new("Frame")
+CenterStage.Name = "CenterStage"
+CenterStage.Position = UDim2.new(0, 334, 0, 16)
+CenterStage.Size = UDim2.new(1, -626, 1, -112)
+CenterStage.BackgroundTransparency = 1
+CenterStage.Parent = frame
+
+TopNavRow = Instance.new("Frame")
+TopNavRow.Size = UDim2.new(1, 0, 0, 40)
+TopNavRow.BackgroundTransparency = 1
+TopNavRow.Parent = CenterStage
+
+NavBackBtn = Instance.new("TextButton")
+NavBackBtn.Size = UDim2.new(0, 34, 0, 34)
+NavBackBtn.Position = UDim2.new(0, 0, 0, 3)
+NavBackBtn.BackgroundColor3 = Color3.fromRGB(48, 51, 56)
+NavBackBtn.BackgroundTransparency = 0.25
+NavBackBtn.Text = ""
+NavBackBtn.Parent = TopNavRow
+Corner(NavBackBtn, 17)
+AttachButtonIcon(NavBackBtn, "back", 14, Color3.fromRGB(235, 238, 242))
+
+NavFwdBtn = Instance.new("TextButton")
+NavFwdBtn.Size = UDim2.new(0, 34, 0, 34)
+NavFwdBtn.Position = UDim2.new(0, 40, 0, 3)
+NavFwdBtn.BackgroundColor3 = Color3.fromRGB(48, 51, 56)
+NavFwdBtn.BackgroundTransparency = 0.25
+NavFwdBtn.Text = ""
+NavFwdBtn.Parent = TopNavRow
+Corner(NavFwdBtn, 17)
+AttachButtonIcon(NavFwdBtn, "forward", 14, Color3.fromRGB(235, 238, 242))
+
+SearchPill = Instance.new("Frame")
+SearchPill.Position = UDim2.new(0, 84, 0, 1)
+SearchPill.Size = UDim2.new(1, -126, 0, 38)
+SearchPill.BackgroundColor3 = Color3.fromRGB(45, 48, 53)
+SearchPill.BackgroundTransparency = 0.22
+SearchPill.BorderSizePixel = 0
+SearchPill.Parent = TopNavRow
+Corner(SearchPill, 19)
+Stroke(SearchPill, 255, 255, 255, 1, 0.86)
+
+searchPillIcon = Instance.new("ImageLabel")
+searchPillIcon.Position = UDim2.new(0, 14, 0.5, -7)
+searchPillIcon.Size = UDim2.new(0, 15, 0, 15)
+searchPillIcon.BackgroundTransparency = 1
+searchPillIcon.ScaleType = Enum.ScaleType.Fit
+searchPillIcon.Parent = SearchPill
+SetIconImage(searchPillIcon, "search", Color3.fromRGB(165, 171, 179))
+
+HomeBox = Instance.new("TextBox")
+HomeBox.Name = "SearchInput"
+HomeBox.Size = UDim2.new(1, -48, 1, 0)
+HomeBox.Position = UDim2.new(0, 36, 0, 0)
+HomeBox.BackgroundTransparency = 1
+HomeBox.Text = ""
+HomeBox.PlaceholderText = "Search YouTube songs, links, or library..."
+HomeBox.PlaceholderColor3 = Color3.fromRGB(165, 171, 179)
+HomeBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+HomeBox.Font = Enum.Font.Gotham
+HomeBox.TextSize = 14
+HomeBox.TextXAlignment = Enum.TextXAlignment.Left
+HomeBox.ClearTextOnFocus = false
+HomeBox.Parent = SearchPill
+
+MinimizeBtn = Instance.new("TextButton")
+MinimizeBtn.Name = "MinimizeWindow"
+MinimizeBtn.Size = UDim2.new(0, 34, 0, 34)
+MinimizeBtn.Position = UDim2.new(1, -34, 0, 3)
+MinimizeBtn.BackgroundColor3 = Color3.fromRGB(48, 51, 56)
+MinimizeBtn.BackgroundTransparency = 0.25
+MinimizeBtn.Text = ""
+MinimizeBtn.Parent = TopNavRow
+Corner(MinimizeBtn, 17)
+AttachButtonIcon(MinimizeBtn, "minimize", 13, Color3.fromRGB(235, 238, 242))
+
+HomeStage = Instance.new("Frame")
+HomeStage.Name = "HomeTrackStage"
+HomeStage.Position = UDim2.new(0, 0, 0, 48)
+HomeStage.Size = UDim2.new(1, 0, 1, -48)
+HomeStage.BackgroundTransparency = 1
+HomeStage.Parent = CenterStage
+
+EqStage = Instance.new("Frame")
+EqStage.Name = "EqualizerStage"
+EqStage.Position = UDim2.new(0, 0, 0, 48)
+EqStage.Size = UDim2.new(1, 0, 1, -48)
+EqStage.BackgroundColor3 = Color3.fromRGB(42, 45, 50)
+EqStage.BackgroundTransparency = 0.25
+EqStage.Visible = false
+EqStage.Parent = CenterStage
+Corner(EqStage, 18)
+Stroke(EqStage, 255, 255, 255, 1, 0.88)
+
+SpotifyHero = Instance.new("Frame")
+SpotifyHero.Name = "FeaturedHero"
+SpotifyHero.Size = UDim2.new(1, 0, 0, 112)
+SpotifyHero.BackgroundColor3 = Color3.fromRGB(148, 216, 22)
+SpotifyHero.BorderSizePixel = 0
+SpotifyHero.ClipsDescendants = true
+SpotifyHero.Parent = HomeStage
+Corner(SpotifyHero, 16)
+
+heroGrad = Instance.new("UIGradient")
+heroGrad.Rotation = 15
+heroGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(163, 230, 53)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(101, 163, 13)),
+})
+heroGrad.Parent = SpotifyHero
+
+heroEyebrow = Instance.new("TextLabel")
+heroEyebrow.Position = UDim2.new(0, 18, 0, 10)
+heroEyebrow.Size = UDim2.new(1, -138, 0, 16)
+heroEyebrow.BackgroundTransparency = 1
+heroEyebrow.Text = "✓  Verified Audio"
+heroEyebrow.TextColor3 = Color3.fromRGB(20, 32, 6)
+heroEyebrow.Font = Enum.Font.GothamBold
+heroEyebrow.TextSize = 11
+heroEyebrow.TextXAlignment = Enum.TextXAlignment.Left
+heroEyebrow.Parent = SpotifyHero
+
+heroTitle = Instance.new("TextLabel")
+heroTitle.Position = UDim2.new(0, 18, 0, 26)
+heroTitle.Size = UDim2.new(1, -138, 0, 28)
+heroTitle.BackgroundTransparency = 1
+heroTitle.Text = "Spotibai - amiri"
+heroTitle.TextColor3 = Color3.fromRGB(12, 18, 4)
+heroTitle.Font = Enum.Font.GothamBold
+heroTitle.TextSize = 21
+heroTitle.TextTruncate = Enum.TextTruncate.AtEnd
+heroTitle.TextXAlignment = Enum.TextXAlignment.Left
+heroTitle.Parent = SpotifyHero
+
+heroSubIcon = Instance.new("ImageLabel")
+heroSubIcon.Position = UDim2.new(0, 18, 0, 54)
+heroSubIcon.Size = UDim2.new(0, 13, 0, 13)
+heroSubIcon.BackgroundTransparency = 1
+heroSubIcon.ScaleType = Enum.ScaleType.Fit
+heroSubIcon.Parent = SpotifyHero
+SetIconImage(heroSubIcon, "equalizer", Color3.fromRGB(24, 38, 8))
+
+heroSub = Instance.new("TextLabel")
+heroSub.Position = UDim2.new(0, 35, 0, 52)
+heroSub.Size = UDim2.new(1, -155, 0, 16)
+heroSub.BackgroundTransparency = 1
+heroSub.Text = "High-Quality Spatial Playback"
+heroSub.TextColor3 = Color3.fromRGB(24, 38, 8)
+heroSub.Font = Enum.Font.GothamMedium
+heroSub.TextSize = 11
+heroSub.TextTruncate = Enum.TextTruncate.AtEnd
+heroSub.TextXAlignment = Enum.TextXAlignment.Left
+heroSub.Parent = SpotifyHero
+
+heroListen = Instance.new("TextButton")
+heroListen.Position = UDim2.new(0, 18, 0, 72)
+heroListen.Size = UDim2.new(0, 96, 0, 30)
+heroListen.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+heroListen.BorderSizePixel = 0
+heroListen.Text = ""
+heroListen.Parent = SpotifyHero
+Corner(heroListen, 15)
+
+local heroListenIcon = AttachButtonIcon(heroListen, "play", 11, Color3.fromRGB(12, 18, 4), -23, 0)
+heroListenLabel = Instance.new("TextLabel")
+heroListenLabel.Position = UDim2.new(0, 34, 0, 0)
+heroListenLabel.Size = UDim2.new(1, -38, 1, 0)
+heroListenLabel.BackgroundTransparency = 1
+heroListenLabel.Text = "Play"
+heroListenLabel.TextColor3 = Color3.fromRGB(12, 18, 4)
+heroListenLabel.Font = Enum.Font.GothamBold
+heroListenLabel.TextSize = 12
+heroListenLabel.TextXAlignment = Enum.TextXAlignment.Left
+heroListenLabel.Parent = heroListen
+
+heroDownloadBtn = Instance.new("TextButton")
+heroDownloadBtn.Position = UDim2.new(0, 122, 0, 72)
+heroDownloadBtn.Size = UDim2.new(0, 98, 0, 30)
+heroDownloadBtn.BackgroundColor3 = Color3.fromRGB(18, 28, 7)
+heroDownloadBtn.BackgroundTransparency = 0.14
+heroDownloadBtn.BorderSizePixel = 0
+heroDownloadBtn.Text = "Download"
+heroDownloadBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+heroDownloadBtn.Font = Enum.Font.GothamBold
+heroDownloadBtn.TextSize = 12
+heroDownloadBtn.Parent = SpotifyHero
+Corner(heroDownloadBtn, 15)
+Stroke(heroDownloadBtn, 255, 255, 255, 1, 0.78)
+
+heroArt = Instance.new("ImageLabel")
+heroArt.Position = UDim2.new(1, -108, 0.5, -46)
+heroArt.Size = UDim2.new(0, 92, 0, 92)
+heroArt.BackgroundColor3 = Color3.fromRGB(16, 24, 8)
+heroArt.BackgroundTransparency = 0.15
+heroArt.ScaleType = Enum.ScaleType.Crop
+heroArt.Image = ""
+heroArt.Parent = SpotifyHero
+Corner(heroArt, 12)
+
+HomeSectionTitle = Instance.new("TextLabel")
+HomeSectionTitle.Position = UDim2.new(0, 2, 0, 118)
+HomeSectionTitle.Size = UDim2.new(1, -238, 0, 28)
+HomeSectionTitle.BackgroundTransparency = 1
+HomeSectionTitle.Text = "Top Hits"
+HomeSectionTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+HomeSectionTitle.Font = Enum.Font.GothamBold
+HomeSectionTitle.TextSize = 19
+HomeSectionTitle.TextTruncate = Enum.TextTruncate.AtEnd
+HomeSectionTitle.TextXAlignment = Enum.TextXAlignment.Left
+HomeSectionTitle.Parent = HomeStage
+
+CenterFilterAll = Instance.new("TextButton")
+CenterFilterAll.Size = UDim2.new(0, 128, 0, 28)
+CenterFilterAll.Position = UDim2.new(1, -228, 0, 118)
+CenterFilterAll.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+CenterFilterAll.Text = "Top Hits"
+CenterFilterAll.TextColor3 = Color3.fromRGB(15, 15, 18)
+CenterFilterAll.Font = Enum.Font.GothamBold
+CenterFilterAll.TextSize = 13
+CenterFilterAll.Parent = HomeStage
+Corner(CenterFilterAll, 14)
+
+CenterFilterDL = Instance.new("TextButton")
+CenterFilterDL.Size = UDim2.new(0, 94, 0, 28)
+CenterFilterDL.Position = UDim2.new(1, -94, 0, 118)
+CenterFilterDL.BackgroundColor3 = Color3.fromRGB(52, 55, 61)
+CenterFilterDL.Text = "Downloaded"
+CenterFilterDL.TextColor3 = Color3.fromRGB(235, 238, 242)
+CenterFilterDL.Font = Enum.Font.GothamBold
+CenterFilterDL.TextSize = 13
+CenterFilterDL.Parent = HomeStage
+Corner(CenterFilterDL, 14)
+
+ScrollHome = Instance.new("ScrollingFrame")
+ScrollHome.Name = "TracklistScroll"
+ScrollHome.Position = UDim2.new(0, 0, 0, 154)
+ScrollHome.Size = UDim2.new(1, 0, 1, -154)
+ScrollHome.BackgroundTransparency = 1
+ScrollHome.BorderSizePixel = 0
+ScrollHome.ScrollBarThickness = 4
+ScrollHome.ScrollBarImageColor3 = Color3.fromRGB(160, 166, 174)
+ScrollHome.CanvasSize = UDim2.new(0, 0, 0, 0)
+ScrollHome.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ScrollHome.Parent = HomeStage
+
+trackListLayout = Instance.new("UIListLayout")
+trackListLayout.Padding = UDim.new(0, 8)
+trackListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+trackListLayout.Parent = ScrollHome
+
+HomeInfo = Instance.new("TextLabel")
+HomeInfo.Size = UDim2.new(1, -20, 0, 56)
+HomeInfo.Position = UDim2.new(0, 10, 0, 24)
+HomeInfo.BackgroundTransparency = 1
+HomeInfo.RichText = true
+HomeInfo.Text = '<font color="rgb(255,255,255)">Loading music...</font>'
+HomeInfo.TextColor3 = Color3.fromRGB(220, 224, 230)
+HomeInfo.Font = Enum.Font.GothamMedium
+HomeInfo.TextSize = 14
+HomeInfo.TextWrapped = true
+HomeInfo.Visible = false
+HomeInfo.Parent = ScrollHome
+
+RightNowPlaying = Instance.new("Frame")
+RightNowPlaying.Name = "RightNowPlaying"
+RightNowPlaying.Position = UDim2.new(1, -280, 0, 16)
+RightNowPlaying.Size = UDim2.new(0, 264, 1, -112)
+RightNowPlaying.BackgroundColor3 = Color3.fromRGB(46, 49, 54)
+RightNowPlaying.BackgroundTransparency = 0.24
+RightNowPlaying.BorderSizePixel = 0
+RightNowPlaying.Visible = true
+RightNowPlaying.Parent = frame
+Corner(RightNowPlaying, 18)
+Stroke(RightNowPlaying, 255, 255, 255, 1, 0.88)
+
+rnpHeader = Instance.new("TextLabel")
+rnpHeader.Position = UDim2.new(0, 14, 0, 11)
+rnpHeader.Size = UDim2.new(1, -54, 0, 26)
+rnpHeader.BackgroundTransparency = 1
+rnpHeader.Text = "Now Playing"
+rnpHeader.TextColor3 = Color3.fromRGB(255, 255, 255)
+rnpHeader.Font = Enum.Font.GothamBold
+rnpHeader.TextSize = 19
+rnpHeader.TextXAlignment = Enum.TextXAlignment.Left
+rnpHeader.Parent = RightNowPlaying
+
+rnpCloseBtn = Instance.new("TextButton")
+rnpCloseBtn.Position = UDim2.new(1, -34, 0, 12)
+rnpCloseBtn.Size = UDim2.new(0, 26, 0, 26)
+rnpCloseBtn.BackgroundColor3 = Color3.fromRGB(60, 64, 70)
+rnpCloseBtn.BackgroundTransparency = 0.65
+rnpCloseBtn.Text = ""
+rnpCloseBtn.Parent = RightNowPlaying
+Corner(rnpCloseBtn, 13)
+AttachButtonIcon(rnpCloseBtn, "close", 12, Color3.fromRGB(210, 215, 222))
+
+rnpCover = Instance.new("ImageLabel")
+rnpCover.Name = "CurrentCover"
+rnpCover.Position = UDim2.new(0, 14, 0, 44)
+rnpCover.Size = UDim2.new(1, -28, 0, 186)
+rnpCover.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
+rnpCover.ScaleType = Enum.ScaleType.Crop
+rnpCover.Image = ""
+rnpCover.Parent = RightNowPlaying
+Corner(rnpCover, 12)
+
+rnpDownloadStatus = Instance.new("TextLabel")
+rnpDownloadStatus.Position = UDim2.new(0, 10, 1, -40)
+rnpDownloadStatus.Size = UDim2.new(1, -20, 0, 30)
+rnpDownloadStatus.BackgroundColor3 = Color3.fromRGB(14, 16, 18)
+rnpDownloadStatus.BackgroundTransparency = 0.25
+rnpDownloadStatus.Text = "DOWNLOADING..."
+rnpDownloadStatus.TextColor3 = Color3.fromRGB(255, 255, 255)
+rnpDownloadStatus.Font = Enum.Font.GothamBold
+rnpDownloadStatus.TextSize = 12
+rnpDownloadStatus.Visible = false
+rnpDownloadStatus.ZIndex = 10
+rnpDownloadStatus.Parent = rnpCover
+Corner(rnpDownloadStatus, 8)
+
+rnpSong = Instance.new("TextLabel")
+rnpSong.Position = UDim2.new(0, 14, 0, 238)
+rnpSong.Size = UDim2.new(1, -54, 0, 25)
+rnpSong.BackgroundTransparency = 1
+rnpSong.Text = "Choose a song"
+rnpSong.TextColor3 = Color3.fromRGB(255, 255, 255)
+rnpSong.Font = Enum.Font.GothamBold
+rnpSong.TextSize = 18
+rnpSong.TextTruncate = Enum.TextTruncate.AtEnd
+rnpSong.TextXAlignment = Enum.TextXAlignment.Left
+rnpSong.Parent = RightNowPlaying
+
+rnpArtist = Instance.new("TextLabel")
+rnpArtist.Position = UDim2.new(0, 14, 0, 264)
+rnpArtist.Size = UDim2.new(1, -54, 0, 18)
+rnpArtist.BackgroundTransparency = 1
+rnpArtist.Text = "Spotibai - amiri"
+rnpArtist.TextColor3 = Color3.fromRGB(185, 191, 198)
+rnpArtist.Font = Enum.Font.Gotham
+rnpArtist.TextSize = 14
+rnpArtist.TextTruncate = Enum.TextTruncate.AtEnd
+rnpArtist.TextXAlignment = Enum.TextXAlignment.Left
+rnpArtist.Parent = RightNowPlaying
+
+rnpHeart = Instance.new("TextButton")
+rnpHeart.Position = UDim2.new(1, -38, 0, 240)
+rnpHeart.Size = UDim2.new(0, 26, 0, 26)
+rnpHeart.BackgroundTransparency = 1
+rnpHeart.Text = "♡"
+rnpHeart.TextColor3 = Color3.fromRGB(220, 224, 230)
+rnpHeart.Font = Enum.Font.GothamBold
+rnpHeart.TextSize = 18
+rnpHeart.Parent = RightNowPlaying
+
+local function MakeRNPPill(text, x, w, bg, fg)
+	local b = Instance.new("TextButton")
+	b.Position = UDim2.new(0, x, 0, 296)
+	b.Size = UDim2.new(0, w, 0, 30)
+	b.BackgroundColor3 = bg
+	b.BorderSizePixel = 0
+	b.Text = text
+	b.TextColor3 = fg
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.TextTruncate = Enum.TextTruncate.AtEnd
+	b.Parent = RightNowPlaying
+	Corner(b, 15)
+	return b
+end
+
+local rnpSave = MakeRNPPill("+ Save", 14, 72, Color3.fromRGB(148, 216, 22), Color3.fromRGB(12, 18, 4))
+local rnpDownload = MakeRNPPill("Download", 92, 86, Color3.fromRGB(64, 68, 74), Color3.fromRGB(255, 255, 255))
+local rnpRemove = MakeRNPPill("Remove", 184, 66, Color3.fromRGB(54, 40, 42), Color3.fromRGB(255, 165, 165))
+
+local CREDITS_IMAGE_ID = "81881338560719"
+local CREDITS_IMAGE_URL = "rbxassetid://" .. CREDITS_IMAGE_ID
+local CREDITS_THUMB_FALLBACK = "rbxthumb://type=Asset&id=" .. CREDITS_IMAGE_ID .. "&w=420&h=420"
+local DISCORD_INVITE_URL = "https://discord.gg/TJFSnZPRP"
+
+rnpCreditsCard = Instance.new("Frame")
+rnpCreditsCard.Name = "CreditsCard"
+rnpCreditsCard.Position = UDim2.new(0, 14, 0, 338)
+rnpCreditsCard.Size = UDim2.new(1, -28, 0, 102)
+rnpCreditsCard.BackgroundColor3 = Color3.fromRGB(36, 39, 44)
+rnpCreditsCard.BackgroundTransparency = 0.22
+rnpCreditsCard.BorderSizePixel = 0
+rnpCreditsCard.Parent = RightNowPlaying
+Corner(rnpCreditsCard, 14)
+Stroke(rnpCreditsCard, 148, 216, 22, 1, 0.72)
+
+rnpCreditsAvatarBox = Instance.new("Frame")
+rnpCreditsAvatarBox.Name = "CreditsImageBox"
+rnpCreditsAvatarBox.Position = UDim2.new(0, 12, 0.5, -30)
+rnpCreditsAvatarBox.Size = UDim2.new(0, 60, 0, 60)
+rnpCreditsAvatarBox.BackgroundColor3 = Color3.fromRGB(24, 27, 31)
+rnpCreditsAvatarBox.BorderSizePixel = 0
+rnpCreditsAvatarBox.ClipsDescendants = true
+rnpCreditsAvatarBox.Parent = rnpCreditsCard
+Corner(rnpCreditsAvatarBox, 12)
+Stroke(rnpCreditsAvatarBox, 255, 255, 255, 1, 0.85)
+
+rnpCreditsFallback = Instance.new("TextLabel")
+rnpCreditsFallback.Size = UDim2.new(1, 0, 1, 0)
+rnpCreditsFallback.BackgroundTransparency = 1
+rnpCreditsFallback.Text = "SM"
+rnpCreditsFallback.TextColor3 = Color3.fromRGB(148, 216, 22)
+rnpCreditsFallback.Font = Enum.Font.GothamBold
+rnpCreditsFallback.TextSize = 18
+rnpCreditsFallback.Visible = false
+rnpCreditsFallback.Parent = rnpCreditsAvatarBox
+
+rnpCreditsImage = Instance.new("ImageLabel")
+rnpCreditsImage.Name = "CreditsLogo"
+rnpCreditsImage.Size = UDim2.new(1, 0, 1, 0)
+rnpCreditsImage.BackgroundTransparency = 1
+rnpCreditsImage.ScaleType = Enum.ScaleType.Crop
+rnpCreditsImage.Image = CREDITS_IMAGE_URL
+rnpCreditsImage.ZIndex = 2
+rnpCreditsImage.Parent = rnpCreditsAvatarBox
+Corner(rnpCreditsImage, 12)
+
+rnpCreditsImage:GetPropertyChangedSignal("Image"):Connect(function()
+	rnpCreditsFallback.Visible = (rnpCreditsImage.Image == "")
+end)
+
+task.delay(2.5, function()
+	if rnpCreditsImage and rnpCreditsImage.Parent and not rnpCreditsImage.IsLoaded then
+		rnpCreditsImage.Image = CREDITS_THUMB_FALLBACK
+	end
+end)
+
+rnpCreditsEyebrow = Instance.new("TextLabel")
+rnpCreditsEyebrow.Position = UDim2.new(0, 82, 0, 10)
+rnpCreditsEyebrow.Size = UDim2.new(1, -92, 0, 13)
+rnpCreditsEyebrow.BackgroundTransparency = 1
+rnpCreditsEyebrow.Text = "CREDITS"
+rnpCreditsEyebrow.TextColor3 = Color3.fromRGB(148, 216, 22)
+rnpCreditsEyebrow.Font = Enum.Font.GothamBold
+rnpCreditsEyebrow.TextSize = 10
+rnpCreditsEyebrow.TextXAlignment = Enum.TextXAlignment.Left
+rnpCreditsEyebrow.Parent = rnpCreditsCard
+
+rnpCreditsTitle = Instance.new("TextLabel")
+rnpCreditsTitle.Position = UDim2.new(0, 82, 0, 24)
+rnpCreditsTitle.Size = UDim2.new(1, -92, 0, 20)
+rnpCreditsTitle.BackgroundTransparency = 1
+rnpCreditsTitle.Text = "Spotibai - amiri"
+rnpCreditsTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+rnpCreditsTitle.Font = Enum.Font.GothamBold
+rnpCreditsTitle.TextSize = 15
+rnpCreditsTitle.TextTruncate = Enum.TextTruncate.AtEnd
+rnpCreditsTitle.TextXAlignment = Enum.TextXAlignment.Left
+rnpCreditsTitle.Parent = rnpCreditsCard
+
+rnpCreditsSub = Instance.new("TextLabel")
+rnpCreditsSub.Position = UDim2.new(0, 82, 0, 44)
+rnpCreditsSub.Size = UDim2.new(1, -92, 0, 14)
+rnpCreditsSub.BackgroundTransparency = 1
+rnpCreditsSub.Text = "Spatial Audio Engine"
+rnpCreditsSub.TextColor3 = Color3.fromRGB(175, 181, 189)
+rnpCreditsSub.Font = Enum.Font.GothamMedium
+rnpCreditsSub.TextSize = 10
+rnpCreditsSub.TextTruncate = Enum.TextTruncate.AtEnd
+rnpCreditsSub.TextXAlignment = Enum.TextXAlignment.Left
+rnpCreditsSub.Parent = rnpCreditsCard
+
+rnpDiscordBtn = Instance.new("TextButton")
+rnpDiscordBtn.Name = "DiscordBtn"
+rnpDiscordBtn.Position = UDim2.new(0, 82, 0, 64)
+rnpDiscordBtn.Size = UDim2.new(1, -94, 0, 26)
+rnpDiscordBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+rnpDiscordBtn.BorderSizePixel = 0
+rnpDiscordBtn.Text = "Discord · AMIRI"
+rnpDiscordBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+rnpDiscordBtn.Font = Enum.Font.GothamBold
+rnpDiscordBtn.TextSize = 10
+rnpDiscordBtn.TextTruncate = Enum.TextTruncate.AtEnd
+rnpDiscordBtn.Parent = rnpCreditsCard
+Corner(rnpDiscordBtn, 13)
+
+rnpDiscordBtn.MouseButton1Click:Connect(function()
+	local copyFn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+	if copyFn then
+		pcall(copyFn, DISCORD_INVITE_URL)
+		Notify("Discord Link Copied ✓", DISCORD_INVITE_URL, 3.5)
+	else
+		Notify("Discord Server", DISCORD_INVITE_URL, 4.5)
+	end
+end)
+
+upNextLabel = Instance.new("TextLabel")
+upNextLabel.Position = UDim2.new(0, 14, 0, 448)
+upNextLabel.Size = UDim2.new(1, -28, 0, 18)
+upNextLabel.BackgroundTransparency = 1
+upNextLabel.Text = "Next in Mix"
+upNextLabel.TextColor3 = Color3.fromRGB(185, 191, 198)
+upNextLabel.Font = Enum.Font.GothamBold
+upNextLabel.TextSize = 12
+upNextLabel.TextXAlignment = Enum.TextXAlignment.Left
+upNextLabel.Visible = false
+upNextLabel.Parent = RightNowPlaying
+
+upNextCard = Instance.new("ImageButton")
+upNextCard.Position = UDim2.new(0, 14, 0, 470)
+upNextCard.Size = UDim2.new(1, -28, 1, -482)
+upNextCard.BackgroundColor3 = Color3.fromRGB(36, 39, 43)
+upNextCard.ScaleType = Enum.ScaleType.Crop
+upNextCard.ClipsDescendants = true
+upNextCard.Image = ""
+upNextCard.Visible = false
+upNextCard.Parent = RightNowPlaying
+Corner(upNextCard, 12)
+
+upNextScrim = Instance.new("Frame")
+upNextScrim.Size = UDim2.new(1, 0, 0, 50)
+upNextScrim.Position = UDim2.new(0, 0, 1, -50)
+upNextScrim.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+upNextScrim.BackgroundTransparency = 0.16
+upNextScrim.BorderSizePixel = 0
+upNextScrim.Parent = upNextCard
+
+upNextTitle = Instance.new("TextLabel")
+upNextTitle.Position = UDim2.new(0, 10, 0, 6)
+upNextTitle.Size = UDim2.new(1, -20, 0, 18)
+upNextTitle.BackgroundTransparency = 1
+upNextTitle.Text = "Tap Downloaded to Queue"
+upNextTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+upNextTitle.Font = Enum.Font.GothamBold
+upNextTitle.TextSize = 12
+upNextTitle.TextTruncate = Enum.TextTruncate.AtEnd
+upNextTitle.TextXAlignment = Enum.TextXAlignment.Left
+upNextTitle.Parent = upNextScrim
+
+upNextArtist = Instance.new("TextLabel")
+upNextArtist.Position = UDim2.new(0, 10, 0, 24)
+upNextArtist.Size = UDim2.new(1, -20, 0, 16)
+upNextArtist.BackgroundTransparency = 1
+upNextArtist.Text = "Spotibai Mix"
+upNextArtist.TextColor3 = Color3.fromRGB(190, 196, 204)
+upNextArtist.Font = Enum.Font.Gotham
+upNextArtist.TextSize = 11
+upNextArtist.TextTruncate = Enum.TextTruncate.AtEnd
+upNextArtist.TextXAlignment = Enum.TextXAlignment.Left
+upNextArtist.Parent = upNextScrim
+
+local rnpOpen = true
+local function SetRightPanelOpen(openState)
+	rnpOpen = openState == true
+	RightNowPlaying.Visible = rnpOpen
+	CenterStage.Size = rnpOpen and UDim2.new(1, -626, 1, -112) or UDim2.new(1, -350, 1, -112)
+end
+SetRightPanelOpen(true)
+
+rnpCloseBtn.MouseButton1Click:Connect(function()
+	SetRightPanelOpen(false)
+end)
+
+BottomBar = Instance.new("Frame")
+BottomBar.Name = "BottomPlaybackBar"
+BottomBar.Position = UDim2.new(0, 16, 1, -90)
+BottomBar.Size = UDim2.new(1, -32, 0, 80)
+BottomBar.BackgroundColor3 = Color3.fromRGB(36, 39, 43)
+BottomBar.BackgroundTransparency = 0.16
+BottomBar.BorderSizePixel = 0
+BottomBar.Parent = frame
+Corner(BottomBar, 18)
+Stroke(BottomBar, 255, 255, 255, 1, 0.86)
+
+BarCover = Instance.new("ImageLabel")
+BarCover.Position = UDim2.new(0, 10, 0.5, -28)
+BarCover.Size = UDim2.new(0, 56, 0, 56)
+BarCover.BackgroundColor3 = Color3.fromRGB(50, 53, 58)
+BarCover.ScaleType = Enum.ScaleType.Crop
+BarCover.Image = ""
+BarCover.Parent = BottomBar
+Corner(BarCover, 10)
+
+BarTitle = Instance.new("TextLabel")
+BarTitle.Position = UDim2.new(0, 76, 0, 16)
+BarTitle.Size = UDim2.new(0, 206, 0, 24)
+BarTitle.BackgroundTransparency = 1
+BarTitle.Text = "Choose a song"
+BarTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+BarTitle.TextSize = 16
+BarTitle.Font = Enum.Font.GothamBold
+BarTitle.TextTruncate = Enum.TextTruncate.AtEnd
+BarTitle.TextXAlignment = Enum.TextXAlignment.Left
+BarTitle.Parent = BottomBar
+
+BarArtist = Instance.new("TextLabel")
+BarArtist.Position = UDim2.new(0, 76, 0, 41)
+BarArtist.Size = UDim2.new(0, 206, 0, 18)
+BarArtist.BackgroundTransparency = 1
+BarArtist.Text = "Spotibai - amiri"
+BarArtist.TextColor3 = Color3.fromRGB(175, 180, 188)
+BarArtist.TextSize = 13
+BarArtist.Font = Enum.Font.Gotham
+BarArtist.TextTruncate = Enum.TextTruncate.AtEnd
+BarArtist.TextXAlignment = Enum.TextXAlignment.Left
+BarArtist.Parent = BottomBar
+
+BarHeart = Instance.new("TextButton")
+BarHeart.Position = UDim2.new(0, 286, 0.5, -14)
+BarHeart.Size = UDim2.new(0, 28, 0, 28)
+BarHeart.BackgroundTransparency = 1
+BarHeart.Text = "♡"
+BarHeart.TextColor3 = Color3.fromRGB(200, 205, 212)
+BarHeart.Font = Enum.Font.GothamBold
+BarHeart.TextSize = 18
+BarHeart.Parent = BottomBar
+
+CenterTransport = Instance.new("Frame")
+CenterTransport.AnchorPoint = Vector2.new(0.5, 0.5)
+CenterTransport.Position = UDim2.new(0.5, 0, 0.5, 0)
+CenterTransport.Size = UDim2.new(0, 460, 1, -10)
+CenterTransport.BackgroundTransparency = 1
+CenterTransport.Parent = BottomBar
+
+local function MakeTransportBtn(iconName, xOffset, sizePx, isPrimary)
+	local b = Instance.new("TextButton")
+	b.AnchorPoint = Vector2.new(0.5, 0)
+	b.Position = UDim2.new(0.5, xOffset, 0, isPrimary and 2 or 4)
+	b.Size = UDim2.new(0, sizePx, 0, sizePx)
+	b.BackgroundColor3 = isPrimary and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(48, 51, 56)
+	b.BackgroundTransparency = isPrimary and 0 or 1
+	b.BorderSizePixel = 0
+	b.Text = ""
+	b.Parent = CenterTransport
+	Corner(b, math.floor(sizePx / 2))
+	local iconTint = isPrimary and Color3.fromRGB(16, 18, 20) or Color3.fromRGB(228, 232, 238)
+	local icon = AttachButtonIcon(b, iconName, isPrimary and 20 or 27, iconTint)
+	return b, icon
+end
+
+local BarShuffle, BarShuffleIcon = MakeTransportBtn("shuffle", -116, 38, false)
+local BarPrev, BarPrevIcon = MakeTransportBtn("prev", -60, 38, false)
+local BarPlay, BarPlayIcon = MakeTransportBtn("play", 0, 42, true)
+local BarNext, BarNextIcon = MakeTransportBtn("next", 60, 38, false)
+local BarRepeat, BarRepeatIcon = MakeTransportBtn("repeat", 116, 38, false)
+
+BarTimeA = Instance.new("TextLabel")
+BarTimeA.Position = UDim2.new(0, 0, 1, -18)
+BarTimeA.Size = UDim2.new(0, 38, 0, 14)
+BarTimeA.BackgroundTransparency = 1
+BarTimeA.Text = "00:00"
+BarTimeA.TextColor3 = Color3.fromRGB(185, 191, 198)
+BarTimeA.Font = Enum.Font.GothamMedium
+BarTimeA.TextSize = 11
+BarTimeA.TextXAlignment = Enum.TextXAlignment.Right
+BarTimeA.Parent = CenterTransport
+
+BarProg = Instance.new("TextButton")
+BarProg.AutoButtonColor = false
+BarProg.Text = ""
+BarProg.Position = UDim2.new(0, 46, 1, -18)
+BarProg.Size = UDim2.new(1, -92, 0, 14)
+BarProg.BackgroundTransparency = 1
+BarProg.Parent = CenterTransport
+
+BarTrack = Instance.new("Frame")
+BarTrack.AnchorPoint = Vector2.new(0, 0.5)
+BarTrack.Position = UDim2.new(0, 0, 0.5, 0)
+BarTrack.Size = UDim2.new(1, 0, 0, 4)
+BarTrack.BackgroundColor3 = Color3.fromRGB(95, 100, 108)
+BarTrack.BorderSizePixel = 0
+BarTrack.Parent = BarProg
+Corner(BarTrack, 2)
+
+BarFill = Instance.new("Frame")
+BarFill.Size = UDim2.new(0, 0, 1, 0)
+BarFill.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+BarFill.BorderSizePixel = 0
+BarFill.Parent = BarTrack
+Corner(BarFill, 2)
+
+BarTimeT = Instance.new("TextLabel")
+BarTimeT.Position = UDim2.new(1, -38, 1, -18)
+BarTimeT.Size = UDim2.new(0, 38, 0, 14)
+BarTimeT.BackgroundTransparency = 1
+BarTimeT.Text = "00:00"
+BarTimeT.TextColor3 = Color3.fromRGB(185, 191, 198)
+BarTimeT.Font = Enum.Font.GothamMedium
+BarTimeT.TextSize = 11
+BarTimeT.TextXAlignment = Enum.TextXAlignment.Left
+BarTimeT.Parent = CenterTransport
+
+BarVolIcon = Instance.new("TextButton")
+BarVolIcon.Position = UDim2.new(1, -264, 0.5, -18)
+BarVolIcon.Size = UDim2.new(0, 36, 0, 36)
+BarVolIcon.BackgroundTransparency = 1
+BarVolIcon.Text = ""
+BarVolIcon.Parent = BottomBar
+local BarVolIconImg = AttachButtonIcon(BarVolIcon, "speaker", 24, Color3.fromRGB(230, 234, 240))
+
+BarVol = Instance.new("TextButton")
+BarVol.AutoButtonColor = false
+BarVol.Text = ""
+BarVol.Position = UDim2.new(1, -220, 0.5, -12)
+BarVol.Size = UDim2.new(0, 196, 0, 24)
+BarVol.BackgroundTransparency = 1
+BarVol.Parent = BottomBar
+
+BarVolTrack = Instance.new("Frame")
+BarVolTrack.AnchorPoint = Vector2.new(0, 0.5)
+BarVolTrack.Position = UDim2.new(0, 0, 0.5, 0)
+BarVolTrack.Size = UDim2.new(1, 0, 0, 7)
+BarVolTrack.BackgroundColor3 = Color3.fromRGB(95, 100, 108)
+BarVolTrack.BorderSizePixel = 0
+BarVolTrack.Parent = BarVol
+Corner(BarVolTrack, 4)
+
+BarVolFill = Instance.new("Frame")
+BarVolFill.Size = UDim2.new(1, 0, 1, 0)
+BarVolFill.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+BarVolFill.BorderSizePixel = 0
+BarVolFill.Parent = BarVolTrack
+Corner(BarVolFill, 4)
+
+eqHeader = Instance.new("TextLabel")
+eqHeader.Position = UDim2.new(0, 20, 0, 16)
+eqHeader.Size = UDim2.new(1, -130, 0, 26)
+eqHeader.BackgroundTransparency = 1
+eqHeader.Text = "Audio & Equalizer Studio"
+eqHeader.TextColor3 = Color3.fromRGB(255, 255, 255)
+eqHeader.Font = Enum.Font.GothamBold
+eqHeader.TextSize = 18
+eqHeader.TextXAlignment = Enum.TextXAlignment.Left
+eqHeader.Parent = EqStage
+
+ResetEqBtn = Instance.new("TextButton")
+ResetEqBtn.Position = UDim2.new(1, -104, 0, 14)
+ResetEqBtn.Size = UDim2.new(0, 88, 0, 30)
+ResetEqBtn.BackgroundColor3 = Color3.fromRGB(148, 216, 22)
+ResetEqBtn.Text = "Reset"
+ResetEqBtn.TextColor3 = Color3.fromRGB(12, 18, 4)
+ResetEqBtn.Font = Enum.Font.GothamBold
+ResetEqBtn.TextSize = 12
+ResetEqBtn.Parent = EqStage
+Corner(ResetEqBtn, 15)
+
+EqScroll = Instance.new("ScrollingFrame")
+EqScroll.Position = UDim2.new(0, 16, 0, 54)
+EqScroll.Size = UDim2.new(1, -32, 1, -68)
+EqScroll.BackgroundTransparency = 1
+EqScroll.BorderSizePixel = 0
+EqScroll.ScrollBarThickness = 3
+EqScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+EqScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+EqScroll.Parent = EqStage
+
+eqInputsRow = Instance.new("Frame")
+eqInputsRow.Size = UDim2.new(1, 0, 0, 118)
+eqInputsRow.BackgroundTransparency = 1
+eqInputsRow.Parent = EqScroll
+
+local function MakeEqBox(label, defaultVal, col, row)
+	local card = Instance.new("Frame")
+	card.Position = UDim2.new(col * 0.335, 0, 0, row * 60)
+	card.Size = UDim2.new(0.32, 0, 0, 52)
+	card.BackgroundColor3 = Color3.fromRGB(32, 35, 39)
+	card.BackgroundTransparency = 0.25
+	card.Parent = eqInputsRow
+	Corner(card, 12)
+	Stroke(card, 255, 255, 255, 1, 0.90)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Position = UDim2.new(0, 10, 0, 5)
+	lbl.Size = UDim2.new(1, -20, 0, 14)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = label
+	lbl.TextColor3 = Color3.fromRGB(180, 186, 194)
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 10
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = card
+
+	local box = Instance.new("TextBox")
+	box.Position = UDim2.new(0, 10, 0, 22)
+	box.Size = UDim2.new(1, -20, 0, 24)
+	box.BackgroundTransparency = 1
+	box.Text = tostring(defaultVal)
+	box.TextColor3 = Color3.fromRGB(255, 255, 255)
+	box.Font = Enum.Font.GothamBold
+	box.TextSize = 14
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.Parent = card
+	return box
+end
+
+local VolumeBox = MakeEqBox("VOLUME (0 - 1)", "1", 0, 0)
+local PitchBox = MakeEqBox("PITCH / SPEED", "1", 1, 0)
+local BassBox = MakeEqBox("BASS (dB)", "0", 0, 1)
+local MidBox = MakeEqBox("MIDS (dB)", "0", 1, 1)
+local TrebleBox = MakeEqBox("TREBLE (dB)", "0", 2, 1)
+
+eqEffectsTitle = Instance.new("TextLabel")
+eqEffectsTitle.Position = UDim2.new(0, 2, 0, 128)
+eqEffectsTitle.Size = UDim2.new(1, -4, 0, 22)
+eqEffectsTitle.BackgroundTransparency = 1
+eqEffectsTitle.Text = "Sound Effects"
+eqEffectsTitle.TextColor3 = Color3.fromRGB(240, 243, 247)
+eqEffectsTitle.Font = Enum.Font.GothamBold
+eqEffectsTitle.TextSize = 14
+eqEffectsTitle.TextXAlignment = Enum.TextXAlignment.Left
+eqEffectsTitle.Parent = EqScroll
+
+EffectsGrid = Instance.new("Frame")
+EffectsGrid.Position = UDim2.new(0, 0, 0, 156)
+EffectsGrid.Size = UDim2.new(1, 0, 0, 230)
+EffectsGrid.BackgroundTransparency = 1
+EffectsGrid.Parent = EqScroll
+
+gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(0.32, 0, 0, 38)
+gridLayout.CellPadding = UDim2.new(0.02, 0, 0, 8)
+gridLayout.Parent = EffectsGrid
+
+local currentEffect = "None"
+local effectButtons = {}
+
+local function SetVolume(v)
+	v = math.clamp(tonumber(v) or 1, 0, 1)
+	sound2.Volume = v
+	Video.Volume = v
+	MiniVideo.Volume = v
+	if downloadedHomeSound and downloadedHomeSound.Parent then
+		downloadedHomeSound.Volume = v
+	end
+	VolumeBox.Text = tostring(v)
+	BarVolFill.Size = UDim2.new(v, 0, 1, 0)
+	SetIconImage(BarVolIconImg, v <= 0 and "mute" or "speaker", v <= 0 and Color3.fromRGB(255, 130, 130) or Color3.fromRGB(230, 234, 240))
+end
+
+local function SetPitch(p)
+	p = math.clamp(tonumber(p) or 1, 0.25, 3)
+	sound2.PlaybackSpeed = p
+	if downloadedHomeSound and downloadedHomeSound.Parent then
+		downloadedHomeSound.PlaybackSpeed = p
+	end
+	PitchBox.Text = tostring(p)
+end
+
+local function SetEqualizer(low, mid, high)
+	Equalizer.LowGain = math.clamp(tonumber(low) or 0, -80, 10)
+	Equalizer.MidGain = math.clamp(tonumber(mid) or 0, -80, 10)
+	Equalizer.HighGain = math.clamp(tonumber(high) or 0, -80, 10)
+	BassBox.Text = tostring(Equalizer.LowGain)
+	MidBox.Text = tostring(Equalizer.MidGain)
+	TrebleBox.Text = tostring(Equalizer.HighGain)
+end
+
+local function ApplyEffect(name)
+	currentEffect = name
+	for _, targetSound in pairs({ sound2, downloadedHomeSound }) do
+		if targetSound then
+			for _, child in ipairs(targetSound:GetChildren()) do
+				if child:IsA("SoundEffect") and child ~= Equalizer then
+					child:Destroy()
+				end
+			end
+		end
+	end
+	SetPitch(1)
+	SetEqualizer(0, 0, 0)
+
+	local target = sound2
+	if name == "Reverb" then
+		local e = Instance.new("ReverbSoundEffect", target)
+		e.DecayTime = 2.6; e.Density = 0.75; e.WetLevel = -9
+	elseif name == "Echo" then
+		local e = Instance.new("EchoSoundEffect", target)
+		e.Delay = 0.65; e.Feedback = 0.48; e.WetLevel = -6
+	elseif name == "Distortion" then
+		Instance.new("DistortionSoundEffect", target).Level = 0.4
+	elseif name == "Chorus" then
+		local e = Instance.new("ChorusSoundEffect", target)
+		e.Depth = 0.25; e.Rate = 1.2; e.Mix = 0.6
+	elseif name == "Flanger" then
+		local e = Instance.new("FlangeSoundEffect", target)
+		e.Depth = 0.4; e.Rate = 2; e.Mix = 0.5
+	elseif name == "Tremolo" then
+		local e = Instance.new("TremoloSoundEffect", target)
+		e.Depth = 0.5; e.Frequency = 8
+	elseif name == "Compressor" then
+		local e = Instance.new("CompressorSoundEffect", target)
+		e.Threshold = -25; e.Ratio = 15
+	elseif name == "Radio" then
+		Instance.new("DistortionSoundEffect", target).Level = 0.25
+		SetEqualizer(-10, 10, -12)
+		SetPitch(0.97)
+	elseif name == "Cinema" then
+		local e = Instance.new("ReverbSoundEffect", target)
+		e.DecayTime = 4.5; e.WetLevel = -14
+		SetEqualizer(6, -2, 2)
+	elseif name == "Underwater" then
+		local e = Instance.new("ReverbSoundEffect", target)
+		e.DecayTime = 1.5; e.WetLevel = -6
+		SetEqualizer(4, -12, -25)
+	elseif name == "Slowed" then
+		SetPitch(0.75)
+		local e = Instance.new("ReverbSoundEffect", target)
+		e.DecayTime = 3.8; e.WetLevel = -10
+		SetEqualizer(6, -2, -10)
+	elseif name == "Kid" then
+		SetPitch(1.42)
+	end
+
+	for effName, btn in pairs(effectButtons) do
+		local active = (effName == name)
+		btn.BackgroundColor3 = active and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(34, 37, 42)
+		btn.TextColor3 = active and Color3.fromRGB(12, 18, 4) or Color3.fromRGB(235, 238, 242)
+	end
+end
+
+for _, effName in ipairs({ "None", "Reverb", "Echo", "Slowed", "Cinema", "Radio", "Underwater", "Distortion", "Chorus", "Flanger", "Tremolo", "Compressor", "Kid" }) do
+	local b = Instance.new("TextButton")
+	b.Text = effName
+	b.BackgroundColor3 = effName == "None" and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(34, 37, 42)
+	b.TextColor3 = effName == "None" and Color3.fromRGB(12, 18, 4) or Color3.fromRGB(235, 238, 242)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.Parent = EffectsGrid
+	Corner(b, 10)
+	effectButtons[effName] = b
+	b.MouseButton1Click:Connect(function()
+		ApplyEffect(effName)
+	end)
+end
+
+VolumeBox.FocusLost:Connect(function() SetVolume(tonumber(VolumeBox.Text) or 1) end)
+PitchBox.FocusLost:Connect(function() SetPitch(tonumber(PitchBox.Text) or 1) end)
+BassBox.FocusLost:Connect(function() SetEqualizer(BassBox.Text, MidBox.Text, TrebleBox.Text) end)
+MidBox.FocusLost:Connect(function() SetEqualizer(BassBox.Text, MidBox.Text, TrebleBox.Text) end)
+TrebleBox.FocusLost:Connect(function() SetEqualizer(BassBox.Text, MidBox.Text, TrebleBox.Text) end)
+ResetEqBtn.MouseButton1Click:Connect(function()
+	SetVolume(1)
+	ApplyEffect("None")
+	Notify("Equalizer Reset", "Audio restored to defaults", 2.5)
+end)
+
+local function SyncPlaybackButtons(isPlaying)
+	SetIconImage(BarPlayIcon, isPlaying and "pause" or "play", Color3.fromRGB(16, 18, 20))
+	local sameHero = (CurrentSelectedSong and CurrentPlayingSong and CurrentSelectedSong.id == CurrentPlayingSong.id) or (CurrentPlayingSong == nil)
+	local heroPlaying = isPlaying and sameHero
+	SetIconImage(heroListenIcon, heroPlaying and "pause" or "play", Color3.fromRGB(12, 18, 4))
+	heroListenLabel.Text = heroPlaying and "Pause" or "Play"
+	for _, row in ipairs(ScrollHome:GetChildren()) do
+		if row:IsA("Frame") then
+			local rowBtn = row:FindFirstChild("RowPlayBtn", true)
+			if rowBtn and rowBtn:IsA("TextButton") then
+				local rowIcon = rowBtn:FindFirstChild("BtnIcon")
+				local activePath = SpotibaiActiveTrackKind == "downloaded" and downloadedHomeSound and downloadedHomeSound:GetAttribute("SpotibaiTrackPath")
+				local same = activePath ~= nil and rowBtn:GetAttribute("SpotibaiTrackPath") == activePath
+				if rowIcon and rowBtn:GetAttribute("SpotibaiTrackPath") then
+					SetIconImage(rowIcon, (isPlaying and same) and "pause" or "play", Color3.fromRGB(12, 18, 4))
+				end
+			end
+		end
+	end
+end
+
+local META_FILE = "YouTube Music Player/Internal/TrackMeta.json"
+local TrackMetaCache = {}
+pcall(function()
+	if isfile(META_FILE) then
+		local decoded = HttpService:JSONDecode(readfile(META_FILE))
+		if type(decoded) == "table" then
+			TrackMetaCache = decoded
+		end
+	end
+end)
+
+SaveTrackMeta = function(id, name, author, thumb, dur)
+	id = tostring(id or "")
+	if id == "" then return end
+	local existing = TrackMetaCache[id] or {}
+	local cleanName = tostring(name or existing.name or "")
+	local cleanAuthor = tostring(author or existing.author or "")
+	local cleanDur = tostring(dur or existing.dur or "")
+	local cleanThumb = tostring(thumb or existing.thumb or "")
+	if cleanThumb:match("^rbxtemp://") or cleanThumb:match("^https?://") == nil and not cleanThumb:match("^rbxassetid://") then
+		cleanThumb = existing.thumb or ""
+	end
+	if cleanName ~= "" and cleanName ~= id then
+		existing.name = cleanName
+	end
+	if cleanAuthor ~= "" and cleanAuthor ~= "Downloaded Audio" then
+		existing.author = cleanAuthor
+	end
+	if cleanDur ~= "" and cleanDur ~= "MP3" then
+		existing.dur = cleanDur
+	end
+	if cleanThumb ~= "" then
+		existing.thumb = cleanThumb
+	end
+	TrackMetaCache[id] = existing
+	local encodedMeta = HttpService:JSONEncode(TrackMetaCache)
+	task.spawn(function()
+		pcall(function()
+			writefile(META_FILE, encodedMeta)
+		end)
+	end)
+end
+
+local MetaFetching = {}
+local MetaCallbacks = {}
+
+local function ResolveTrackMetaAsync(id, onResolved)
+	local strId = tostring(id or "")
+	if strId == "" then return end
+	local existing = TrackMetaCache[strId]
+	if existing and existing.name and existing.name ~= "" and existing.name ~= strId then
+		if onResolved then onResolved(existing) end
+		return
+	end
+	if #strId ~= 11 or strId:find("%s") then return end
+
+	if onResolved then
+		MetaCallbacks[strId] = MetaCallbacks[strId] or {}
+		table.insert(MetaCallbacks[strId], onResolved)
+	end
+	if MetaFetching[strId] then return end
+	MetaFetching[strId] = true
+
+	task.spawn(function()
+		local foundName, foundAuthor, foundThumb, foundDur = nil, nil, nil, nil
+
+		pcall(function()
+			local oembedUrl = "https://www.youtube.com/oembed?format=json&url=" .. HttpService:UrlEncode("https://www.youtube.com/watch?v=" .. strId)
+			local okGet, raw = pcall(function() return game:HttpGet(oembedUrl) end)
+			if not okGet or type(raw) ~= "string" or raw == "" then
+				local okReq, res = pcall(function() return YmpRequest({ Url = oembedUrl, Method = "GET" }) end)
+				raw = okReq and type(res) == "table" and (res.Body or res.body) or nil
+			end
+			if type(raw) == "string" and raw ~= "" then
+				local okDec, info = pcall(function() return HttpService:JSONDecode(raw) end)
+				if okDec and type(info) == "table" and type(info.title) == "string" and info.title ~= "" then
+					foundName = info.title
+					foundAuthor = type(info.author_name) == "string" and info.author_name or nil
+					foundThumb = type(info.thumbnail_url) == "string" and info.thumbnail_url or nil
+				end
+			end
+		end)
+
+		if not foundName then
+			pcall(function()
+				local raw = game:HttpGet(API_BASE .. "/search/youtube/free/" .. HttpService:UrlEncode(strId))
+				local dec = HttpService:JSONDecode(raw)
+				if type(dec) == "table" and type(dec.results) == "table" then
+					for _, r in ipairs(dec.results) do
+						if type(r) == "table" and tostring(r.id) == strId then
+							foundName = tostring(r.name or "")
+							foundAuthor = tostring(r.author or "")
+							foundThumb = tostring(r.thumbnail or "")
+							foundDur = tostring(r.duration or "")
+							break
+						end
+					end
+				end
+			end)
+		end
+
+		if foundName and foundName ~= "" and foundName ~= strId then
+			SaveTrackMeta(strId, foundName, foundAuthor or "YouTube Music", foundThumb, foundDur)
+			local saved = TrackMetaCache[strId]
+
+			if CurrentSelectedSong and CurrentSelectedSong.id == strId then
+				CurrentSelectedSong.name = saved.name or CurrentSelectedSong.name
+				CurrentSelectedSong.author = saved.author or CurrentSelectedSong.author
+				rnpSong.Text = CurrentSelectedSong.name
+				rnpArtist.Text = CurrentSelectedSong.author
+				heroTitle.Text = CurrentSelectedSong.name
+				heroSub.Text = CurrentSelectedSong.author
+			end
+			if CurrentPlayingSong and CurrentPlayingSong.id == strId then
+				CurrentPlayingSong.name = saved.name or CurrentPlayingSong.name
+				CurrentPlayingSong.author = saved.author or CurrentPlayingSong.author
+				BarTitle.Text = tostring(CurrentPlayingSong.name)
+				BarArtist.Text = tostring(CurrentPlayingSong.author)
+				MiniCardTitle.Text = tostring(CurrentPlayingSong.name)
+				MiniCardSub.Text = tostring(CurrentPlayingSong.author)
+			end
+
+			local cbs = MetaCallbacks[strId]
+			if cbs then
+				for _, fn in ipairs(cbs) do
+					pcall(fn, saved)
+				end
+			end
+		end
+		MetaCallbacks[strId] = nil
+		MetaFetching[strId] = nil
+	end)
+end
+
+local function IsDirectRobloxAsset(imgStr)
+	if type(imgStr) ~= "string" or imgStr == "" then return false end
+	return imgStr:match("^rbxassetid://") ~= nil
+		or imgStr:match("^rbxasset://") ~= nil
+		or imgStr:match("^rbxthumb://") ~= nil
+		or imgStr:match("^rbxtemp://") ~= nil
+end
+
+local function GetBestCacheAsset(id)
+	id = tostring(id or ""):gsub("[^%w_%-]", "_")
+	for _, prefix in ipairs({ "thumb_w_", "thumb_", "lib_", "row_", "now_" }) do
+		local p = "YouTube Music Player/Internal/Cache/" .. prefix .. id .. ".jpg"
+		if isfile(p) then
+			local ok, asset = pcall(getcustomasset, p)
+			if ok and type(asset) == "string" and asset ~= "" then
+				return asset
+			end
+		end
+	end
+	return nil
+end
+
+local function ResolveThumbInto(url, idKey, targets)
+	local targetList = type(targets) == "table" and targets or { targets }
+	local fallbackAsset = ""
+
+	local function applyAll(assetStr)
+		for _, img in ipairs(targetList) do
+			if img and img.Parent then
+				img.Image = assetStr
+			end
+		end
+	end
+
+	if type(url) ~= "string" or url == "" then
+		local cached = GetBestCacheAsset(idKey)
+		applyAll(cached or fallbackAsset)
+		return
+	end
+
+	if IsDirectRobloxAsset(url) then
+		applyAll(url)
+		return
+	end
+
+	local cached = GetBestCacheAsset(idKey)
+	if cached then
+		applyAll(cached)
+		return
+	end
+
+	applyAll(fallbackAsset)
+
+	task.spawn(function()
+		local safeKey = tostring(idKey or "thumb"):gsub("[^%w_%-]", "_")
+		local p = "YouTube Music Player/Internal/Cache/thumb_w_" .. safeKey .. ".jpg"
+		local function isValidImageBytes(bin)
+			if type(bin) ~= "string" or #bin < 400 then return false end
+
+			local b1, b2, b3 = string.byte(bin, 1, 3)
+			local isJpeg = (b1 == 255 and b2 == 216 and b3 == 255)
+			local isPng = (b1 == 137 and b2 == 80 and b3 == 78)
+			return isJpeg or isPng
+		end
+
+		local function tryFetch(imgUrl)
+			local okHttp, res = pcall(function() return game:HttpGet(imgUrl) end)
+			if okHttp and isValidImageBytes(res) then
+				return res
+			end
+			local okReq, reqRes = pcall(function()
+				return YmpRequest({ Url = imgUrl, Method = "GET" })
+			end)
+			local body = okReq and type(reqRes) == "table" and (reqRes.Body or reqRes.body)
+			if isValidImageBytes(body) then
+				return body
+			end
+			return nil
+		end
+
+		pcall(function()
+			if isfile(p) then
+				local okRead, existing = pcall(readfile, p)
+				if not okRead or not isValidImageBytes(existing) then
+					pcall(delfile, p)
+				end
+			end
+			if not isfile(p) then
+				local cleanUrl = url:gsub("/hqdefault%.jpg", "/mqdefault.jpg")
+				local data = tryFetch(cleanUrl)
+				if not data and #safeKey == 11 then
+					data = tryFetch("https://img.youtube.com/vi/" .. safeKey .. "/mqdefault.jpg")
+						or tryFetch("https://img.youtube.com/vi/" .. safeKey .. "/hqdefault.jpg")
+				elseif not data and cleanUrl ~= url then
+					data = tryFetch(url)
+				end
+				if data then
+					writefile(p, data)
+				end
+			end
+			if isfile(p) then
+				local okAsset, asset = pcall(getcustomasset, p)
+				if okAsset and type(asset) == "string" and asset ~= "" then
+					applyAll(asset)
+				end
+			end
+		end)
+	end)
+end
+
+local function LoadThumbAsync(url, cacheKey, targetImg)
+	local idPart = tostring(cacheKey or ""):gsub("^row_", ""):gsub("^lib_", ""):gsub("^now_", "")
+	ResolveThumbInto(url, idPart, { targetImg })
+end
+
+local activeDownloads = {}
+local downloadStatusClearToken = 0
+
+local function IsTrackSavedLocally(songId)
+	songId = tostring(songId or "")
+	if songId == "" then return false end
+	return isfile("YouTube Music Player/Musics/" .. songId .. ".mp3")
+		or isfile("YouTube Music Player/Local Audios/" .. songId .. ".mp3")
+end
+
+local function SyncDownloadOverlay()
+	local curId = CurrentSelectedSong and tostring(CurrentSelectedSong.id or "") or ""
+	if curId ~= "" and activeDownloads[curId] then
+		rnpDownloadStatus.Text = "DOWNLOADING..."
+		rnpDownloadStatus.TextColor3 = Color3.fromRGB(255, 255, 255)
+		rnpDownloadStatus.Visible = true
+		rnpDownload.Text = "Downloading..."
+		rnpDownload.BackgroundColor3 = Color3.fromRGB(84, 88, 96)
+		rnpDownload.TextColor3 = Color3.fromRGB(255, 255, 255)
+		heroDownloadBtn.Text = "Downloading..."
+	elseif curId ~= "" and IsTrackSavedLocally(curId) then
+		rnpDownloadStatus.Visible = false
+		rnpDownload.Text = "Saved ✓"
+		rnpDownload.BackgroundColor3 = Color3.fromRGB(48, 72, 34)
+		rnpDownload.TextColor3 = Color3.fromRGB(163, 230, 53)
+		heroDownloadBtn.Text = "Saved ✓"
+	else
+		rnpDownloadStatus.Visible = false
+		rnpDownload.Text = "Download"
+		rnpDownload.BackgroundColor3 = Color3.fromRGB(64, 68, 74)
+		rnpDownload.TextColor3 = Color3.fromRGB(255, 255, 255)
+		heroDownloadBtn.Text = "Download"
+	end
+end
+
+local function SetRightNowPlayingSong(id, title, author, thumb, duration, updateBottomBar)
+	local strId = tostring(id or "")
+	local meta = TrackMetaCache[strId]
+	local resolvedName = tostring(title or (meta and meta.name) or "Unknown Song")
+	if resolvedName == strId and meta and meta.name and meta.name ~= "" then
+		resolvedName = meta.name
+	end
+	local resolvedAuthor = tostring(author or (meta and meta.author) or "Spotibai - amiri")
+	if resolvedAuthor == "Downloaded Audio" and meta and meta.author and meta.author ~= "" then
+		resolvedAuthor = meta.author
+	end
+	local rawThumb = tostring(thumb or "")
+	if rawThumb == "" and meta and meta.thumb and meta.thumb ~= "" then
+		rawThumb = meta.thumb
+	elseif rawThumb == "" and #strId == 11 and not strId:find("%s") then
+		rawThumb = "https://img.youtube.com/vi/" .. strId .. "/mqdefault.jpg"
+	end
+
+	CurrentSelectedSong = {
+		id = strId,
+		name = resolvedName,
+		author = resolvedAuthor,
+		thumb = rawThumb ~= "" and rawThumb or "",
+		dur = tostring(duration or (meta and meta.dur) or ""),
+	}
+
+	rnpSong.Text = CurrentSelectedSong.name
+	rnpArtist.Text = CurrentSelectedSong.author
+	rnpHeart.Text = IsFavorite(CurrentSelectedSong.id) and "♥" or "♡"
+	rnpHeart.TextColor3 = IsFavorite(CurrentSelectedSong.id) and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(220, 224, 230)
+
+	heroTitle.Text = CurrentSelectedSong.name
+	heroSub.Text = CurrentSelectedSong.author
+
+	SyncDownloadOverlay()
+
+	if (resolvedName == strId or resolvedAuthor == "Downloaded Audio") and #strId == 11 then
+		ResolveTrackMetaAsync(strId)
+	end
+
+	local shouldUpdateBar = updateBottomBar
+	if shouldUpdateBar == nil then
+		shouldUpdateBar = not IsAnyTrackPlaying()
+	end
+
+	if shouldUpdateBar then
+		CurrentPlayingSong = {
+			id = CurrentSelectedSong.id,
+			name = CurrentSelectedSong.name,
+			author = CurrentSelectedSong.author,
+			thumb = CurrentSelectedSong.thumb,
+			dur = CurrentSelectedSong.dur,
+		}
+		BarTitle.Text = CurrentSelectedSong.name
+		BarArtist.Text = CurrentSelectedSong.author
+		BarHeart.Text = rnpHeart.Text
+		BarHeart.TextColor3 = rnpHeart.TextColor3
+		MiniCardTitle.Text = CurrentSelectedSong.name
+		MiniCardSub.Text = CurrentSelectedSong.author
+		if CurrentSelectedSong.dur ~= "" then
+			MiniCardTime.Text = CurrentSelectedSong.dur
+		end
+		ResolveThumbInto(CurrentSelectedSong.thumb, strId, { rnpCover, heroArt, BarCover, MiniCardCover })
+	else
+		ResolveThumbInto(CurrentSelectedSong.thumb, strId, { rnpCover, heroArt })
+	end
+
+	SyncPlaybackButtons(IsAnyTrackPlaying())
+
+	if type(currentTrackQueue) == "table" and #currentTrackQueue > 1 then
+		local nextIdx = (math.max(1, currentQueueIndex) % #currentTrackQueue) + 1
+		local nxt = currentTrackQueue[nextIdx]
+		if nxt then
+			upNextLabel.Visible = true
+			upNextCard.Visible = true
+			upNextTitle.Text = tostring(nxt.name or "Next Track")
+			upNextArtist.Text = tostring(nxt.author or "Spotibai Mix")
+			ResolveThumbInto(nxt.thumb, nxt.id, { upNextCard })
+		end
+	else
+		upNextLabel.Visible = false
+		upNextCard.Visible = false
+	end
+end
+
+SyncAllHearts = function(targetId, isFavState)
+	targetId = tostring(targetId or "")
+	if targetId == "" then return end
+	local fav = isFavState
+	if fav == nil then
+		fav = IsFavorite(targetId)
+	end
+	local sym = fav and "♥" or "♡"
+	local clr = fav and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(220, 224, 230)
+	local rowClr = fav and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(185, 191, 198)
+
+	if CurrentSelectedSong and tostring(CurrentSelectedSong.id) == targetId then
+		rnpHeart.Text = sym
+		rnpHeart.TextColor3 = clr
+	end
+	local barTarget = CurrentPlayingSong or CurrentSelectedSong
+	if barTarget and tostring(barTarget.id) == targetId then
+		BarHeart.Text = sym
+		BarHeart.TextColor3 = clr
+	end
+	for _, row in ipairs(ScrollHome:GetChildren()) do
+		if row:IsA("Frame") and tostring(row:GetAttribute("SpotibaiTrackId") or "") == targetId then
+			local hb = row:FindFirstChild("RowHeartBtn")
+			if hb and hb:IsA("TextButton") then
+				hb.Text = sym
+				hb.TextColor3 = rowClr
+			end
+		end
+	end
+end
+
+rnpHeart.MouseButton1Click:Connect(function()
+	if not CurrentSelectedSong then return end
+	ToggleFavorite(CurrentSelectedSong.id, CurrentSelectedSong.name, CurrentSelectedSong.author, CurrentSelectedSong.thumb, CurrentSelectedSong.dur)
+end)
+
+BarHeart.MouseButton1Click:Connect(function()
+	local target = CurrentPlayingSong or CurrentSelectedSong
+	if not target then return end
+	ToggleFavorite(target.id, target.name, target.author, target.thumb, target.dur)
+end)
+
+local shaConstants = {
+	1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+	3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+	3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+	2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+	666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+	2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+	430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+	1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
+}
+
+local function rrotate(a, b) return bit32.rrotate(a, b) end
+local function add32(...)
+	local args = table.pack(...)
+	local s = 0
+	for i = 1, args.n do s = bit32.band(s + args[i], 4294967295) end
+	return s
+end
+
+local function sha256(str)
+	local n = #str
+	local bytes = { string.byte(str, 1, n) }
+	local bits = n * 8
+	bytes[#bytes + 1] = 128
+	while #bytes % 64 ~= 56 do bytes[#bytes + 1] = 0 end
+	local hi = math.floor(bits / 4294967296)
+	local lo = bits % 4294967296
+	for i = 24, 0, -8 do bytes[#bytes + 1] = bit32.band(bit32.rshift(hi, i), 255) end
+	for i = 24, 0, -8 do bytes[#bytes + 1] = bit32.band(bit32.rshift(lo, i), 255) end
+	local h0, h1, h2, h3, h4, h5, h6, h7 = 1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225
+	for i = 1, #bytes, 64 do
+		local w = {}
+		for j = 0, 15 do
+			local o = i + j * 4
+			w[j + 1] = bit32.bor(bit32.lshift(bytes[o], 24), bit32.lshift(bytes[o + 1], 16), bit32.lshift(bytes[o + 2], 8), bytes[o + 3])
+		end
+		for j = 17, 64 do
+			local v1, v2 = w[j - 15], w[j - 2]
+			local s0 = bit32.bxor(rrotate(v1, 7), rrotate(v1, 18), bit32.rshift(v1, 3))
+			local s1 = bit32.bxor(rrotate(v2, 17), rrotate(v2, 19), bit32.rshift(v2, 10))
+			w[j] = add32(w[j - 16], s0, w[j - 7], s1)
+		end
+		local a, b, c, d, e, f, g, h = h0, h1, h2, h3, h4, h5, h6, h7
+		for j = 1, 64 do
+			local S1 = bit32.bxor(rrotate(e, 6), rrotate(e, 11), rrotate(e, 25))
+			local ch = bit32.bxor(bit32.band(e, f), bit32.band(bit32.bnot(e), g))
+			local temp1 = add32(h, S1, ch, shaConstants[j], w[j])
+			local S0 = bit32.bxor(rrotate(a, 2), rrotate(a, 13), rrotate(a, 22))
+			local maj = bit32.bxor(bit32.band(a, b), bit32.band(a, c), bit32.band(b, c))
+			local temp2 = add32(S0, maj)
+			h, g, f, e, d, c, b, a = g, f, e, add32(d, temp1), c, b, a, add32(temp1, temp2)
+		end
+		h0 = add32(h0, a); h1 = add32(h1, b); h2 = add32(h2, c); h3 = add32(h3, d)
+		h4 = add32(h4, e); h5 = add32(h5, f); h6 = add32(h6, g); h7 = add32(h7, h)
+	end
+	return string.format("%08x%08x%08x%08x%08x%08x%08x%08x", h0, h1, h2, h3, h4, h5, h6, h7)
+end
+
+local powToken, powExp = nil, 0
+local function GetPowToken()
+	if powToken and os.time() < powExp - 30 then return powToken end
+	local ok, res = pcall(function()
+		local chRes = YmpRequest({ Url = "https://p.savenow.to/api/pow/challenge", Method = "GET", Headers = { accept = "*/*", referer = "https://en.loader.to/" } })
+		local ch = HttpService:JSONDecode(chRes.Body or chRes.body)
+		local target = string.rep("0", tonumber(ch.difficulty))
+		local nonce = 0
+		local clock = os.clock()
+		while sha256(tostring(ch.salt) .. ":" .. tostring(nonce)):sub(1, #target) ~= target do
+			nonce += 1
+			if os.clock() - clock >= 0.004 then
+				task.wait()
+				clock = os.clock()
+			end
+		end
+		local verRes = YmpRequest({
+			Url = "https://p.savenow.to/api/pow/verify",
+			Method = "POST",
+			Headers = { accept = "*/*", ["content-type"] = "application/json", referer = "https://en.loader.to/" },
+			Body = HttpService:JSONEncode({ salt = ch.salt, difficulty = ch.difficulty, expires_at = ch.expires_at, signature = ch.signature, nonce = tostring(nonce) }),
+		})
+		local ver = HttpService:JSONDecode(verRes.Body or verRes.body)
+		return ver.token, tonumber(ver.expires_at) or (os.time() + 300)
+	end)
+	if ok and type(res) == "string" then
+		powToken = res
+		return powToken
+	end
+	return nil
+end
+
+local function DownloadTrackMP3(song)
+	if not song or tostring(song.id or "") == "" then
+		Notify("Download", "Select a song first", 3)
+		return
+	end
+	local songId = tostring(song.id)
+	local songName = tostring(song.name or songId)
+	local songAuthor = tostring(song.author or "Spotibai - amiri")
+	local songThumb = tostring(song.thumb or "")
+	local songDur = tostring(song.dur or "")
+
+	if activeDownloads[songId] then
+		Notify("Downloading...", songName, 3)
+		return
+	end
+	local path = "YouTube Music Player/Musics/" .. songId .. ".mp3"
+	if IsTrackSavedLocally(songId) then
+		SyncDownloadOverlay()
+		Notify("Already downloaded ✓", songName, 3)
+		return
+	end
+
+	activeDownloads[songId] = songName
+	downloadStatusClearToken = downloadStatusClearToken + 1
+	SyncDownloadOverlay()
+	Notify("Downloading...", songName, 3)
+
+	task.spawn(function()
+		local success = false
+		pcall(function()
+			local token = GetPowToken()
+			local headers = { accept = "*/*", referer = "https://en.loader.to/" }
+			if token then headers.authorization = "Bearer " .. token end
+			local dlUrl = "https://p.savenow.to/api/v2/download?format=mp3&url=" .. HttpService:UrlEncode("https://youtu.be/" .. songId) .. "&apikey=dfcb6d76f2f6a9894gjkege8a4ab232222"
+			local initRes = YmpRequest({ Url = dlUrl, Method = "GET", Headers = headers })
+			local initData = HttpService:JSONDecode(initRes.Body or initRes.body)
+			if initData and initData.progress_url then
+				local started = os.clock()
+				while os.clock() - started < 120 do
+					task.wait(2)
+					local pRes = YmpRequest({ Url = initData.progress_url, Method = "GET", Headers = headers })
+					local pData = HttpService:JSONDecode(pRes.Body or pRes.body)
+					if pData and tonumber(pData.progress) and tonumber(pData.progress) >= 1000 and type(pData.download_url) == "string" then
+						local okDl, bin = pcall(function() return game:HttpGet(pData.download_url) end)
+						if not okDl or type(bin) ~= "string" or #bin <= 512 then
+							local reqRes = YmpRequest({ Url = pData.download_url, Method = "GET", Headers = headers })
+							bin = type(reqRes) == "table" and (reqRes.Body or reqRes.body) or nil
+						end
+						if type(bin) == "string" and #bin > 512 then
+							writefile(path, bin)
+							success = true
+						end
+						break
+					end
+				end
+			end
+		end)
+
+		activeDownloads[songId] = nil
+		local isViewingFinishedSong = CurrentSelectedSong and tostring(CurrentSelectedSong.id) == songId
+
+		if success then
+			SaveTrackMeta(songId, songName, songAuthor, songThumb, songDur)
+			for _, qItem in ipairs(currentTrackQueue) do
+				if tostring(qItem.id) == songId then
+					qItem.path = path
+				end
+			end
+			for _, row in ipairs(ScrollHome:GetChildren()) do
+				if row:IsA("Frame") and tostring(row:GetAttribute("SpotibaiTrackId") or "") == songId then
+					row:SetAttribute("SpotibaiTrackPath", path)
+					local actBtn = row:FindFirstChild("RowPlayBtn")
+					if actBtn and actBtn:IsA("TextButton") then
+						actBtn:SetAttribute("SpotibaiTrackPath", path)
+						actBtn.BackgroundColor3 = Color3.fromRGB(148, 216, 22)
+						local rIcon = actBtn:FindFirstChild("BtnIcon")
+						if rIcon then
+							SetIconImage(rIcon, "play", Color3.fromRGB(12, 18, 4))
+						end
+					end
+				end
+			end
+			SyncDownloadOverlay()
+			if isViewingFinishedSong then
+				rnpDownloadStatus.Text = "SAVED MP3 ✓"
+				rnpDownloadStatus.TextColor3 = Color3.fromRGB(148, 216, 22)
+				rnpDownloadStatus.Visible = true
+			end
+			Notify("Download complete ✓", songName, 4.5)
+			if RefreshLibraryList then RefreshLibraryList() end
+		else
+			SyncDownloadOverlay()
+			if isViewingFinishedSong then
+				rnpDownloadStatus.Text = "DOWNLOAD FAILED"
+				rnpDownloadStatus.TextColor3 = Color3.fromRGB(255, 110, 110)
+				rnpDownloadStatus.Visible = true
+			end
+			Notify("Download failed", songName, 4)
+		end
+
+		if isViewingFinishedSong then
+			downloadStatusClearToken = downloadStatusClearToken + 1
+			local myToken = downloadStatusClearToken
+			task.delay(1.8, function()
+				if rnpDownloadStatus and rnpDownloadStatus.Parent and downloadStatusClearToken == myToken and not activeDownloads[songId] then
+					rnpDownloadStatus.Visible = false
+				end
+			end)
+		end
+	end)
+end
+
+rnpDownload.MouseButton1Click:Connect(function()
+	DownloadTrackMP3(CurrentSelectedSong)
+end)
+heroDownloadBtn.MouseButton1Click:Connect(function()
+	DownloadTrackMP3(CurrentSelectedSong)
+end)
+
+local PL_FILE = "YouTube Music Player/Internal/Playlists.json"
+local function LoadPlaylists()
+	pcall(function()
+		if isfile(PL_FILE) then
+			local d = HttpService:JSONDecode(readfile(PL_FILE))
+			if type(d) == "table" then PlaylistsData = d end
+		end
+	end)
+	for _, pl in ipairs(PlaylistsData) do
+		if type(pl.songs) ~= "table" then
+			pl.songs = {}
+		else
+			for _, sg in ipairs(pl.songs) do
+				if type(sg) == "table" and sg.id and sg.name and tostring(sg.name) ~= tostring(sg.id) then
+					SaveTrackMeta(sg.id, sg.name, sg.author, sg.thumb, sg.dur)
+				end
+			end
+		end
+	end
+end
+local function SavePlaylists()
+	pcall(function()
+		writefile(PL_FILE, HttpService:JSONEncode(PlaylistsData))
+	end)
+end
+LoadPlaylists()
+
+local currentModal = nil
+local function CloseModal()
+	if currentModal and currentModal.Parent then currentModal:Destroy() end
+	currentModal = nil
+end
+
+local function OpenModal(height)
+	CloseModal()
+	local ov = Instance.new("TextButton")
+	ov.Text = ""
+	ov.AutoButtonColor = false
+	ov.Size = UDim2.new(1, 0, 1, 0)
+	ov.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+	ov.BackgroundTransparency = 0.45
+	ov.ZIndex = 120
+	ov.Parent = frame
+	Corner(ov, 24)
+	ov.MouseButton1Click:Connect(CloseModal)
+
+	local card = Instance.new("Frame")
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.new(0.5, 0, 0.5, 0)
+	card.Size = UDim2.new(0, 300, 0, height)
+	card.BackgroundColor3 = Color3.fromRGB(36, 39, 44)
+	card.ZIndex = 121
+	card.Active = true
+	card.Parent = ov
+	Corner(card, 18)
+	Stroke(card, 255, 255, 255, 1, 0.80)
+	currentModal = ov
+	return card
+end
+
+local function CreatePlaylistDialog()
+	local card = OpenModal(154)
+	local title = Instance.new("TextLabel", card)
+	title.Position = UDim2.new(0, 16, 0, 14)
+	title.Size = UDim2.new(1, -32, 0, 22)
+	title.BackgroundTransparency = 1
+	title.Text = "New Playlist"
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 16
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.ZIndex = 122
+
+	local box = Instance.new("TextBox", card)
+	box.Position = UDim2.new(0, 16, 0, 48)
+	box.Size = UDim2.new(1, -32, 0, 36)
+	box.BackgroundColor3 = Color3.fromRGB(24, 26, 30)
+	box.Text = ""
+	box.PlaceholderText = "Playlist name..."
+	box.PlaceholderColor3 = Color3.fromRGB(150, 156, 164)
+	box.TextColor3 = Color3.fromRGB(255, 255, 255)
+	box.Font = Enum.Font.Gotham
+	box.TextSize = 13
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.ZIndex = 122
+	Corner(box, 10)
+	local p = Instance.new("UIPadding", box); p.PaddingLeft = UDim.new(0, 12)
+
+	local cancel = Instance.new("TextButton", card)
+	cancel.Position = UDim2.new(0, 16, 0, 102)
+	cancel.Size = UDim2.new(0, 128, 0, 34)
+	cancel.BackgroundColor3 = Color3.fromRGB(56, 60, 66)
+	cancel.Text = "Cancel"
+	cancel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	cancel.Font = Enum.Font.GothamBold
+	cancel.TextSize = 13
+	cancel.ZIndex = 122
+	Corner(cancel, 17)
+	cancel.MouseButton1Click:Connect(CloseModal)
+
+	local create = Instance.new("TextButton", card)
+	create.Position = UDim2.new(1, -144, 0, 102)
+	create.Size = UDim2.new(0, 128, 0, 34)
+	create.BackgroundColor3 = Color3.fromRGB(148, 216, 22)
+	create.Text = "Create"
+	create.TextColor3 = Color3.fromRGB(12, 18, 4)
+	create.Font = Enum.Font.GothamBold
+	create.TextSize = 13
+	create.ZIndex = 122
+	Corner(create, 17)
+
+	create.MouseButton1Click:Connect(function()
+		local name = (box.Text or ""):match("^%s*(.-)%s*$")
+		if name == "" then return end
+		table.insert(PlaylistsData, { name = name, songs = {} })
+		SavePlaylists()
+		CloseModal()
+		if RefreshLibraryList then RefreshLibraryList() end
+		Notify("Playlist Created", name, 3)
+	end)
+end
+
+local function AddToPlaylistDialog(song)
+	if not song then return end
+	if #PlaylistsData == 0 then
+		CreatePlaylistDialog()
+		return
+	end
+	local count = math.min(#PlaylistsData, 5)
+	local card = OpenModal(104 + count * 38)
+	local title = Instance.new("TextLabel", card)
+	title.Position = UDim2.new(0, 16, 0, 14)
+	title.Size = UDim2.new(1, -32, 0, 22)
+	title.BackgroundTransparency = 1
+	title.Text = "Save to Playlist"
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 16
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.ZIndex = 122
+
+	local sc = Instance.new("ScrollingFrame", card)
+	sc.Position = UDim2.new(0, 16, 0, 44)
+	sc.Size = UDim2.new(1, -32, 0, count * 38)
+	sc.BackgroundTransparency = 1
+	sc.BorderSizePixel = 0
+	sc.ScrollBarThickness = 2
+	sc.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	sc.ZIndex = 122
+	local lay = Instance.new("UIListLayout", sc); lay.Padding = UDim.new(0, 6)
+
+	for _, pl in ipairs(PlaylistsData) do
+		local b = Instance.new("TextButton", sc)
+		b.Size = UDim2.new(1, 0, 0, 32)
+		b.BackgroundColor3 = Color3.fromRGB(52, 56, 62)
+		b.Text = tostring(pl.name) .. "  (" .. #pl.songs .. ")"
+		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.Font = Enum.Font.GothamBold
+		b.TextSize = 12
+		b.ZIndex = 123
+		Corner(b, 12)
+		b.MouseButton1Click:Connect(function()
+			for _, sg in ipairs(pl.songs) do
+				if sg.id == song.id then
+					CloseModal()
+					Notify("Already Saved", pl.name, 2.5)
+					return
+				end
+			end
+			table.insert(pl.songs, song)
+			SavePlaylists()
+			CloseModal()
+			if RefreshLibraryList then RefreshLibraryList() end
+			Notify("Added to Playlist", pl.name, 3)
+		end)
+	end
+
+	local cancel = Instance.new("TextButton", card)
+	cancel.Position = UDim2.new(0, 16, 1, -46)
+	cancel.Size = UDim2.new(1, -32, 0, 32)
+	cancel.BackgroundColor3 = Color3.fromRGB(56, 60, 66)
+	cancel.Text = "Cancel"
+	cancel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	cancel.Font = Enum.Font.GothamBold
+	cancel.TextSize = 12
+	cancel.ZIndex = 122
+	Corner(cancel, 16)
+	cancel.MouseButton1Click:Connect(CloseModal)
+end
+
+NewPlaylistButton.MouseButton1Click:Connect(CreatePlaylistDialog)
+rnpSave.MouseButton1Click:Connect(function() AddToPlaylistDialog(CurrentSelectedSong) end)
+rnpRemove.MouseButton1Click:Connect(function()
+	if not CurrentSelectedSong then return end
+	local removed = false
+	for _, pl in ipairs(PlaylistsData) do
+		for i = #pl.songs, 1, -1 do
+			if tostring(pl.songs[i].id) == CurrentSelectedSong.id then
+				table.remove(pl.songs, i)
+				removed = true
+			end
+		end
+	end
+	SavePlaylists()
+	if RefreshLibraryList then RefreshLibraryList() end
+	Notify(removed and "Removed" or "Not Saved", CurrentSelectedSong.name, 2.5)
+end)
+
+currentTrackQueue = {}
+currentQueueIndex = 0
+
+local function PlayDownloadedFile(filePath, item)
+	if not downloadedHomeSound then
+		downloadedHomeSound = Instance.new("Sound")
+		downloadedHomeSound.Name = "Spotibaitrack"
+		downloadedHomeSound.Volume = tonumber(VolumeBox.Text) or 1
+		downloadedHomeSound.Parent = SoundService
+		downloadedHomeSound.Ended:Connect(function()
+			if playMode == "Repeat" then
+				downloadedHomeSound.TimePosition = 0
+				downloadedHomeSound:Play()
+			else
+				SyncPlaybackButtons(false)
+			end
+		end)
+	end
+
+	SpotibaiStopOtherAudio(downloadedHomeSound)
+	SpotibaiActiveTrackKind = "downloaded"
+	activeMedia = downloadedHomeSound
+	isMediaActive = true
+
+	if downloadedHomeSound:GetAttribute("SpotibaiTrackPath") == filePath then
+		if downloadedHomeSound.IsPlaying then
+			downloadedHomeSound:Pause()
+			SetRightNowPlayingSong(item.id, item.name, item.author, item.thumb, item.dur, true)
+			SyncPlaybackButtons(false)
+		else
+			downloadedHomeSound:Resume()
+			SetRightNowPlayingSong(item.id, item.name, item.author, item.thumb, item.dur, true)
+			SyncPlaybackButtons(true)
+		end
+		return
+	end
+
+	downloadedHomeSound:Stop()
+	downloadedHomeSound.SoundId = getcustomasset(filePath)
+	downloadedHomeSound:SetAttribute("SpotibaiTrackPath", filePath)
+	downloadedHomeSound.TimePosition = 0
+	downloadedHomeSound:Play()
+	SetRightNowPlayingSong(item.id, item.name, item.author, item.thumb, item.dur, true)
+	SyncPlaybackButtons(true)
+
+	task.spawn(function()
+		local t0 = os.clock()
+		while downloadedHomeSound and downloadedHomeSound.TimeLength <= 0 and os.clock() - t0 < 8 do
+			task.wait(0.1)
+		end
+		if downloadedHomeSound and downloadedHomeSound.TimeLength > 0 then
+			BarTimeT.Text = FormatTime(downloadedHomeSound.TimeLength)
+			MiniCardTime.Text = BarTimeT.Text
+			Notify("Song Ready ✓", tostring(item.name or "Track loaded") .. " (" .. BarTimeT.Text .. ")", 3)
+		end
+	end)
+end
+
+local infiniteDiscoverActive = false
+local activeDiscoverQuery = "top music hits"
+local discoverPageIndex = 1
+local discoverSearchSeq = 0
+local isFetchingMore = false
+local seenDiscoverIds = {}
+local currentSectionTitle = "Your Library"
+
+LoadMoreBtn = Instance.new("TextButton")
+LoadMoreBtn.Name = "LoadMoreFooter"
+LoadMoreBtn.LayoutOrder = 999999
+LoadMoreBtn.Size = UDim2.new(1, -6, 0, 42)
+LoadMoreBtn.BackgroundColor3 = Color3.fromRGB(48, 52, 58)
+LoadMoreBtn.BackgroundTransparency = 0.25
+LoadMoreBtn.Text = "Load More Songs  ↓"
+LoadMoreBtn.TextColor3 = Color3.fromRGB(220, 226, 232)
+LoadMoreBtn.Font = Enum.Font.GothamBold
+LoadMoreBtn.TextSize = 13
+LoadMoreBtn.Visible = false
+LoadMoreBtn.Parent = ScrollHome
+Corner(LoadMoreBtn, 12)
+
+local function RefreshTrackRowHighlights()
+	local activePath = SpotibaiActiveTrackKind == "downloaded" and downloadedHomeSound and downloadedHomeSound:GetAttribute("SpotibaiTrackPath")
+	local playing = activePath and downloadedHomeSound.IsPlaying
+	for _, row in ipairs(ScrollHome:GetChildren()) do
+		if row:IsA("Frame") and row.Name:sub(1, 9) == "TrackRow_" then
+			local rowPath = row:GetAttribute("SpotibaiTrackPath")
+			local isThis = (activePath ~= nil and rowPath == activePath and playing)
+			row.BackgroundTransparency = isThis and 0.35 or 1
+			local numLbl = row:FindFirstChild("RowNum")
+			if numLbl and numLbl:IsA("TextLabel") then
+				numLbl.TextColor3 = isThis and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(165, 171, 179)
+			end
+			local titleLbl = row:FindFirstChild("RowTitle")
+			if titleLbl and titleLbl:IsA("TextLabel") then
+				titleLbl.TextColor3 = isThis and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(255, 255, 255)
+			end
+			local actBtn = row:FindFirstChild("RowPlayBtn")
+			if actBtn and actBtn:IsA("TextButton") and rowPath then
+				local rIcon = actBtn:FindFirstChild("BtnIcon")
+				if rIcon then
+					SetIconImage(rIcon, isThis and "pause" or "play", Color3.fromRGB(12, 18, 4))
+				end
+			end
+		end
+	end
+end
+
+local function CreateTrackRow(idx, item)
+	local isPlayingThis = SpotibaiActiveTrackKind == "downloaded" and downloadedHomeSound and item.path and downloadedHomeSound:GetAttribute("SpotibaiTrackPath") == item.path and downloadedHomeSound.IsPlaying
+
+	local row = Instance.new("Frame")
+	row.Name = "TrackRow_" .. idx
+	row.LayoutOrder = idx
+	row.Size = UDim2.new(1, -6, 0, 84)
+	row.BackgroundColor3 = Color3.fromRGB(58, 62, 68)
+	row.BackgroundTransparency = isPlayingThis and 0.35 or 1
+	row.BorderSizePixel = 0
+	row:SetAttribute("SpotibaiTrackId", tostring(item.id or ""))
+	if item.path then
+		row:SetAttribute("SpotibaiTrackPath", item.path)
+	end
+	row.Parent = ScrollHome
+	Corner(row, 14)
+
+	local numLbl = Instance.new("TextLabel", row)
+	numLbl.Name = "RowNum"
+	numLbl.Position = UDim2.new(0, 10, 0.5, -12)
+	numLbl.Size = UDim2.new(0, 26, 0, 24)
+	numLbl.BackgroundTransparency = 1
+	numLbl.Text = tostring(idx)
+	numLbl.TextColor3 = isPlayingThis and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(165, 171, 179)
+	numLbl.Font = Enum.Font.GothamBold
+	numLbl.TextSize = 15
+
+	local cover = Instance.new("ImageLabel", row)
+	cover.Position = UDim2.new(0, 40, 0.5, -33)
+	cover.Size = UDim2.new(0, 66, 0, 66)
+	cover.BackgroundColor3 = Color3.fromRGB(36, 39, 44)
+	cover.ScaleType = Enum.ScaleType.Crop
+	cover.Image = ""
+	Corner(cover, 11)
+	ResolveThumbInto(item.thumb, item.id, { cover })
+
+	local titleLbl = Instance.new("TextLabel", row)
+	titleLbl.Name = "RowTitle"
+	titleLbl.Position = UDim2.new(0, 118, 0, 14)
+	titleLbl.Size = UDim2.new(1, -272, 0, 26)
+	titleLbl.BackgroundTransparency = 1
+	titleLbl.Text = tostring(item.name or "Unknown")
+	titleLbl.TextColor3 = isPlayingThis and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(255, 255, 255)
+	titleLbl.Font = Enum.Font.GothamBold
+	titleLbl.TextSize = 18
+	titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+	local subLbl = Instance.new("TextLabel", row)
+	subLbl.Position = UDim2.new(0, 118, 0, 44)
+	subLbl.Size = UDim2.new(1, -272, 0, 20)
+	subLbl.BackgroundTransparency = 1
+	subLbl.Text = tostring(item.author or "Spotibai - amiri")
+	subLbl.TextColor3 = Color3.fromRGB(175, 181, 189)
+	subLbl.Font = Enum.Font.Gotham
+	subLbl.TextSize = 14
+	subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	subLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+	if tostring(item.name) == tostring(item.id) or tostring(item.author) == "Downloaded Audio" then
+		ResolveTrackMetaAsync(item.id, function(meta)
+			if meta and meta.name and meta.name ~= "" then
+				item.name = meta.name
+				item.author = meta.author or item.author
+				if titleLbl and titleLbl.Parent then titleLbl.Text = item.name end
+				if subLbl and subLbl.Parent then subLbl.Text = item.author end
+			end
+		end)
+	end
+
+	local heartBtn = Instance.new("TextButton", row)
+	heartBtn.Name = "RowHeartBtn"
+	heartBtn.Position = UDim2.new(1, -142, 0.5, -15)
+	heartBtn.Size = UDim2.new(0, 30, 0, 30)
+	heartBtn.BackgroundTransparency = 1
+	heartBtn.Text = IsFavorite(item.id) and "♥" or "♡"
+	heartBtn.TextColor3 = IsFavorite(item.id) and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(185, 191, 198)
+	heartBtn.Font = Enum.Font.GothamBold
+	heartBtn.TextSize = 18
+	heartBtn.MouseButton1Click:Connect(function()
+		ToggleFavorite(item.id, item.name, item.author, item.thumb, item.dur)
+	end)
+
+	local durLbl = Instance.new("TextLabel", row)
+	durLbl.Position = UDim2.new(1, -106, 0.5, -11)
+	durLbl.Size = UDim2.new(0, 50, 0, 22)
+	durLbl.BackgroundTransparency = 1
+	durLbl.Text = item.dur ~= "" and tostring(item.dur) or (item.path and "MP3" or "--:--")
+	durLbl.TextColor3 = Color3.fromRGB(180, 186, 194)
+	durLbl.Font = Enum.Font.GothamMedium
+	durLbl.TextSize = 13
+	durLbl.TextXAlignment = Enum.TextXAlignment.Right
+
+	local actBtn = Instance.new("TextButton", row)
+	actBtn.Name = "RowPlayBtn"
+	actBtn.Position = UDim2.new(1, -48, 0.5, -19)
+	actBtn.Size = UDim2.new(0, 38, 0, 38)
+	actBtn.BackgroundColor3 = item.path and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(64, 68, 74)
+	actBtn.Text = ""
+	Corner(actBtn, 19)
+	AttachButtonIcon(
+		actBtn,
+		item.path and (isPlayingThis and "pause" or "play") or "download",
+		item.path and 16 or 17,
+		item.path and Color3.fromRGB(12, 18, 4) or Color3.fromRGB(255, 255, 255)
+	)
+	if item.path then
+		actBtn:SetAttribute("SpotibaiTrackPath", item.path)
+	end
+
+	local function ResolveRowLocalPath()
+		if item.path and isfile(item.path) then return item.path end
+		local mp3 = "YouTube Music Player/Musics/" .. tostring(item.id) .. ".mp3"
+		if isfile(mp3) then
+			item.path = mp3
+			return mp3
+		end
+		return nil
+	end
+
+	local clickArea = Instance.new("TextButton", row)
+	clickArea.Text = ""
+	clickArea.BackgroundTransparency = 1
+	clickArea.Size = UDim2.new(1, -150, 1, 0)
+	clickArea.MouseButton1Click:Connect(function()
+		currentQueueIndex = idx
+		local chosenThumb = IsDirectRobloxAsset(cover.Image) and cover.Image ~= "" and cover.Image or item.thumb
+		local lp = ResolveRowLocalPath()
+		SetRightPanelOpen(true)
+		if lp then
+			PlayDownloadedFile(lp, { id = item.id, name = item.name, author = item.author, thumb = chosenThumb, dur = item.dur })
+			RefreshTrackRowHighlights()
+		else
+			local playing = IsAnyTrackPlaying()
+			SetRightNowPlayingSong(item.id, item.name, item.author, chosenThumb, item.dur, not playing)
+			if not playing then
+				SyncPlaybackButtons(false)
+			end
+			Notify("Not Downloaded", "Download \"" .. tostring(item.name) .. "\" first to play", 3)
+		end
+	end)
+
+	actBtn.MouseButton1Click:Connect(function()
+		currentQueueIndex = idx
+		local chosenThumb = IsDirectRobloxAsset(cover.Image) and cover.Image ~= "" and cover.Image or item.thumb
+		local lp = ResolveRowLocalPath()
+		SetRightPanelOpen(true)
+		if lp then
+			PlayDownloadedFile(lp, { id = item.id, name = item.name, author = item.author, thumb = chosenThumb, dur = item.dur })
+			RefreshTrackRowHighlights()
+		else
+			local playing = IsAnyTrackPlaying()
+			SetRightNowPlayingSong(item.id, item.name, item.author, chosenThumb, item.dur, not playing)
+			DownloadTrackMP3({ id = item.id, name = item.name, author = item.author, thumb = item.thumb, dur = item.dur })
+		end
+	end)
+end
+
+local function RenderTrackRows(items, sectionTitle, keepInfinite)
+	infiniteDiscoverActive = keepInfinite == true
+	currentSectionTitle = sectionTitle or "Your Library"
+	HomeSectionTitle.Text = currentSectionTitle
+	for _, ch in ipairs(ScrollHome:GetChildren()) do
+		if ch:IsA("Frame") then ch:Destroy() end
+	end
+	ScrollHome.CanvasPosition = Vector2.new(0, 0)
+	currentTrackQueue = items
+	LoadMoreBtn.Visible = infiniteDiscoverActive and #items > 0
+	if #items == 0 then
+		HomeInfo.Text = '<font color="rgb(255,255,255)">No tracks here yet</font>\n<font color="rgb(175,180,188)">Search YouTube above or download an MP3.</font>'
+		HomeInfo.Visible = true
+		return
+	end
+	HomeInfo.Visible = false
+
+	for idx, item in ipairs(items) do
+		CreateTrackRow(idx, item)
+	end
+end
+
+local function AppendTrackRows(newItems)
+	if not newItems or #newItems == 0 then return 0 end
+	local added = 0
+	for _, item in ipairs(newItems) do
+		if not seenDiscoverIds[item.id] then
+			seenDiscoverIds[item.id] = true
+			table.insert(currentTrackQueue, item)
+			CreateTrackRow(#currentTrackQueue, item)
+			added += 1
+		end
+	end
+	if #currentTrackQueue > 0 then
+		HomeInfo.Visible = false
+		LoadMoreBtn.Visible = infiniteDiscoverActive
+	end
+	return added
+end
+
+local function GetLocalTracks()
+	local list = {}
+	for _, folder in ipairs({ "YouTube Music Player/Musics", "YouTube Music Player/Local Audios" }) do
+		local ok, files = pcall(listfiles, folder)
+		if ok and type(files) == "table" then
+			for _, fpath in ipairs(files) do
+				local fname = tostring(fpath):match("[^/\\]+$")
+				if fname and fname:lower():sub(-4) == ".mp3" then
+					local id = fname:sub(1, -5)
+					local meta = TrackMetaCache[id]
+					local thumb = (meta and meta.thumb and meta.thumb ~= "" and meta.thumb)
+						or ((#id == 11 and not id:find("%s")) and ("https://img.youtube.com/vi/" .. id .. "/mqdefault.jpg") or "")
+					table.insert(list, {
+						id = id,
+						name = (meta and meta.name and meta.name ~= "") and meta.name or id,
+						author = (meta and meta.author and meta.author ~= "") and meta.author or "Downloaded Audio",
+						thumb = thumb,
+						dur = (meta and meta.dur and meta.dur ~= "") and meta.dur or "MP3",
+						path = fpath,
+					})
+				end
+			end
+		end
+	end
+	return list
+end
+
+local function ApiSearchFree(query)
+	local ok, res = pcall(function()
+		return game:HttpGet(API_BASE .. "/search/youtube/free/" .. HttpService:UrlEncode(query))
+	end)
+	if not ok or not res then return nil end
+	local okJ, dec = pcall(function() return HttpService:JSONDecode(res) end)
+	if okJ and type(dec) == "table" and type(dec.results) == "table" then
+		return dec.results
+	end
+	return nil
+end
+
+local function FormatApiResults(results)
+	local out = {}
+	if type(results) == "table" then
+		for _, r in ipairs(results) do
+			if type(r) == "table" and r.id and r.type ~= "roblox" then
+				local sid = tostring(r.id)
+				local sname = tostring(r.name or "Track")
+				local sauthor = tostring(r.author or "YouTube Music")
+				local rawThumb = tostring(r.thumbnail or "")
+				local sthumb = ((#sid == 11 and not sid:find("%s")) and ("https://img.youtube.com/vi/" .. sid .. "/mqdefault.jpg"))
+					or (rawThumb ~= "" and rawThumb or "")
+				local sdur = tostring(r.duration or "")
+				local localPath = "YouTube Music Player/Musics/" .. sid .. ".mp3"
+				if isfile(localPath) then
+					SaveTrackMeta(sid, sname, sauthor, sthumb, sdur)
+				end
+				table.insert(out, {
+					id = sid,
+					name = sname,
+					author = sauthor,
+					thumb = sthumb,
+					dur = sdur,
+					path = isfile(localPath) and localPath or nil,
+				})
+			end
+		end
+	end
+	return out
+end
+
+local DISCOVER_SUFFIXES = {
+	"official audio",
+	"remix",
+	"hits",
+	"playlist mix",
+	"live",
+	"full song",
+	"bass boosted",
+	"instrumental",
+	"acoustic",
+	"slowed reverb",
+}
+
+local DEFAULT_DISCOVER_TOPICS = {
+	"top music hits",
+	"trending pop hits",
+	"billie eilish songs",
+	"latin urban reggaeton hits",
+	"electronic synthwave mix",
+	"phonk drift bass",
+	"hip hop top tracks",
+	"rock classics hits",
+	"chill lofi beats",
+}
+
+local function BuildQueryForPage(baseQuery, pageNum)
+	local q = tostring(baseQuery or "top music hits")
+	if pageNum <= 1 then
+		return q
+	end
+	local lower = q:lower()
+	if lower == "top music hits" or lower == "music" then
+		local idx = ((pageNum - 1) % #DEFAULT_DISCOVER_TOPICS) + 1
+		return DEFAULT_DISCOVER_TOPICS[idx]
+	end
+	local sfx = DISCOVER_SUFFIXES[((pageNum - 2) % #DISCOVER_SUFFIXES) + 1]
+	return q .. " " .. sfx
+end
+
+local function LoadMoreDiscoverTracks()
+	if not infiniteDiscoverActive or isFetchingMore then return end
+	isFetchingMore = true
+	local seq = discoverSearchSeq
+	LoadMoreBtn.Text = "Loading more songs..."
+	LoadMoreBtn.Visible = true
+
+	task.spawn(function()
+		local totalAdded = 0
+		local attempts = 0
+		while attempts < 2 and totalAdded == 0 and seq == discoverSearchSeq and infiniteDiscoverActive do
+			attempts += 1
+			discoverPageIndex += 1
+			local nextQuery = BuildQueryForPage(activeDiscoverQuery, discoverPageIndex)
+			local raw = ApiSearchFree(nextQuery)
+			if seq ~= discoverSearchSeq or not infiniteDiscoverActive then
+				isFetchingMore = false
+				return
+			end
+			local formatted = FormatApiResults(raw)
+			totalAdded += AppendTrackRows(formatted)
+		end
+
+		if seq == discoverSearchSeq then
+			LoadMoreBtn.Text = totalAdded > 0 and "Load More Songs  ↓" or "No more results — Tap to retry"
+			LoadMoreBtn.Visible = infiniteDiscoverActive and #currentTrackQueue > 0
+		end
+		isFetchingMore = false
+	end)
+end
+
+LoadMoreBtn.MouseButton1Click:Connect(LoadMoreDiscoverTracks)
+
+ScrollHome:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+	if not infiniteDiscoverActive or isFetchingMore or not HomeStage.Visible then return end
+	if #currentTrackQueue == 0 then return end
+	local maxY = math.max(0, ScrollHome.AbsoluteCanvasSize.Y - ScrollHome.AbsoluteWindowSize.Y)
+	if ScrollHome.CanvasPosition.Y >= maxY - 150 then
+		LoadMoreDiscoverTracks()
+	end
+end)
+
+local function LoadDiscoverTracks(query)
+	discoverSearchSeq += 1
+	local seq = discoverSearchSeq
+	local isDiscoverFeed = (query == nil or query == "" or query == "top music hits" or query == "music")
+	activeDiscoverQuery = (query and query ~= "") and query or "top music hits"
+	local sectionTitle = isDiscoverFeed and "Top Hits" or ('Results: "' .. activeDiscoverQuery .. '"')
+	discoverPageIndex = 1
+	isFetchingMore = false
+	seenDiscoverIds = {}
+	infiniteDiscoverActive = true
+
+	RenderTrackRows({}, sectionTitle, true)
+	HomeInfo.Text = isDiscoverFeed and '<font color="rgb(255,255,255)">Loading top hits...</font>' or ('<font color="rgb(255,255,255)">Searching "' .. activeDiscoverQuery .. '"...</font>')
+	HomeInfo.Visible = true
+	LoadMoreBtn.Visible = false
+
+	task.spawn(function()
+		local results = ApiSearchFree(activeDiscoverQuery)
+		if seq ~= discoverSearchSeq then return end
+		local formatted = FormatApiResults(results)
+
+		for _, item in ipairs(formatted) do
+			seenDiscoverIds[item.id] = true
+		end
+
+		if #formatted == 0 then
+			local locals = GetLocalTracks()
+			RenderTrackRows(locals, #locals > 0 and "Downloaded Library" or sectionTitle, false)
+			return
+		end
+
+		RenderTrackRows(formatted, sectionTitle, true)
+		Notify(isDiscoverFeed and "Top Hits ✓" or "Music Loaded ✓", #formatted .. " songs ready", 2.5)
+		if formatted[1] and not CurrentSelectedSong then
+			currentQueueIndex = 1
+			SetRightNowPlayingSong(formatted[1].id, formatted[1].name, formatted[1].author, formatted[1].thumb, formatted[1].dur)
+		elseif CurrentSelectedSong and #currentTrackQueue >= 2 then
+			local nextIdx = (math.max(1, currentQueueIndex) % #currentTrackQueue) + 1
+			local nxt = currentTrackQueue[nextIdx]
+			if nxt then
+				upNextLabel.Visible = true
+				upNextCard.Visible = true
+				upNextTitle.Text = tostring(nxt.name or "Next Track")
+				upNextArtist.Text = tostring(nxt.author or "Spotibai Mix")
+				ResolveThumbInto(nxt.thumb, nxt.id, { upNextCard })
+			end
+		end
+
+		if #currentTrackQueue < 8 and seq == discoverSearchSeq and infiniteDiscoverActive then
+			LoadMoreDiscoverTracks()
+		end
+	end)
+end
+
+RefreshLibraryList = function()
+	for _, c in ipairs(LeftLibScroll:GetChildren()) do
+		if c:IsA("TextButton") or c:IsA("TextLabel") then c:Destroy() end
+	end
+	local filter = (LibFilterBox.Text or ""):lower()
+
+	if leftLibMode == "Playlists" then
+		if #PlaylistsData == 0 then
+			local empty = Instance.new("TextLabel", LeftLibScroll)
+			empty.Size = UDim2.new(1, 0, 0, 44)
+			empty.BackgroundTransparency = 1
+			empty.Text = "No playlists yet.\nClick + above to create one."
+			empty.TextColor3 = Color3.fromRGB(170, 176, 184)
+			empty.Font = Enum.Font.Gotham
+			empty.TextSize = 11
+			empty.TextWrapped = true
+		else
+			for idx, pl in ipairs(PlaylistsData) do
+				if filter == "" or tostring(pl.name):lower():find(filter, 1, true) then
+					local row = Instance.new("TextButton", LeftLibScroll)
+					row.AutoButtonColor = true
+					row.Text = ""
+					row.Size = UDim2.new(1, -4, 0, 68)
+					row.BackgroundColor3 = CurrentPlaylistView == idx and Color3.fromRGB(72, 76, 82) or Color3.fromRGB(40, 43, 48)
+					row.BackgroundTransparency = CurrentPlaylistView == idx and 0.25 or 0.55
+					Corner(row, 12)
+
+					local ico = Instance.new("Frame", row)
+					ico.Position = UDim2.new(0, 8, 0.5, -26)
+					ico.Size = UDim2.new(0, 52, 0, 52)
+					ico.BackgroundColor3 = Color3.fromRGB(148, 216, 22)
+					Corner(ico, 10)
+					local icoTxt = Instance.new("TextLabel", ico)
+					icoTxt.Size = UDim2.new(1, 0, 1, 0)
+					icoTxt.BackgroundTransparency = 1
+					icoTxt.Text = "♫"
+					icoTxt.TextColor3 = Color3.fromRGB(12, 18, 4)
+					icoTxt.Font = Enum.Font.GothamBold
+					icoTxt.TextSize = 21
+
+					local t = Instance.new("TextLabel", row)
+					t.Position = UDim2.new(0, 68, 0, 11)
+					t.Size = UDim2.new(1, -74, 0, 22)
+					t.BackgroundTransparency = 1
+					t.Text = tostring(pl.name)
+					t.TextColor3 = Color3.fromRGB(255, 255, 255)
+					t.Font = Enum.Font.GothamBold
+					t.TextSize = 15
+					t.TextXAlignment = Enum.TextXAlignment.Left
+					t.TextTruncate = Enum.TextTruncate.AtEnd
+
+					local sub = Instance.new("TextLabel", row)
+					sub.Position = UDim2.new(0, 68, 0, 36)
+					sub.Size = UDim2.new(1, -74, 0, 18)
+					sub.BackgroundTransparency = 1
+					sub.Text = "Playlist · " .. #pl.songs .. " songs"
+					sub.TextColor3 = Color3.fromRGB(170, 176, 184)
+					sub.Font = Enum.Font.Gotham
+					sub.TextSize = 12
+					sub.TextXAlignment = Enum.TextXAlignment.Left
+
+					row.MouseButton1Click:Connect(function()
+						CurrentPlaylistView = idx
+						HomeStage.Visible = true
+						EqStage.Visible = false
+						SetActiveDock(DockHome)
+						RefreshLibraryList()
+						RenderTrackRows(pl.songs, pl.name)
+					end)
+				end
+			end
+		end
+	else
+		local items = {}
+		if leftLibMode == "Favorites" then
+			local localMap = {}
+			for _, tr in ipairs(GetLocalTracks()) do
+				localMap[tostring(tr.id)] = tr
+			end
+			local seenFav = {}
+			for _, favIdRaw in ipairs(favoritesList) do
+				local fid = tostring(favIdRaw or "")
+				if fid ~= "" and not seenFav[fid] then
+					seenFav[fid] = true
+					local localTr = localMap[fid]
+					local meta = TrackMetaCache[fid]
+					local trName = (localTr and localTr.name) or (meta and meta.name) or fid
+					local trAuthor = (localTr and localTr.author) or (meta and meta.author) or "Favorite Track"
+					local trThumb = (localTr and localTr.thumb and localTr.thumb ~= "" and localTr.thumb)
+						or (meta and meta.thumb and meta.thumb ~= "" and meta.thumb)
+						or ((#fid == 11 and not fid:find("%s")) and ("https://img.youtube.com/vi/" .. fid .. "/mqdefault.jpg") or "")
+					local trDur = (localTr and localTr.dur) or (meta and meta.dur) or ""
+					local trPath = localTr and localTr.path or nil
+					if not trPath then
+						local p1 = "YouTube Music Player/Musics/" .. fid .. ".mp3"
+						local p2 = "YouTube Music Player/Local Audios/" .. fid .. ".mp3"
+						if isfile(p1) then trPath = p1 elseif isfile(p2) then trPath = p2 end
+					end
+					if filter == "" or trName:lower():find(filter, 1, true) or trAuthor:lower():find(filter, 1, true) then
+						table.insert(items, {
+							id = fid,
+							name = trName,
+							author = trAuthor,
+							thumb = trThumb,
+							dur = trDur,
+							path = trPath,
+						})
+					end
+				end
+			end
+		else
+			local tracks = GetLocalTracks()
+			for _, tr in ipairs(tracks) do
+				if filter == "" or tr.name:lower():find(filter, 1, true) then
+					table.insert(items, tr)
+				end
+			end
+		end
+		if #items == 0 then
+			local empty = Instance.new("TextLabel", LeftLibScroll)
+			empty.Size = UDim2.new(1, 0, 0, 44)
+			empty.BackgroundTransparency = 1
+			empty.Text = leftLibMode == "Favorites" and "No favorite tracks yet." or "No downloaded MP3 files."
+			empty.TextColor3 = Color3.fromRGB(170, 176, 184)
+			empty.Font = Enum.Font.Gotham
+			empty.TextSize = 11
+			empty.TextWrapped = true
+		else
+			for _, tr in ipairs(items) do
+				local row = Instance.new("TextButton", LeftLibScroll)
+				row.Text = ""
+				row.Size = UDim2.new(1, -4, 0, 68)
+				row.BackgroundColor3 = Color3.fromRGB(40, 43, 48)
+				row.BackgroundTransparency = 0.5
+				Corner(row, 12)
+
+				local img = Instance.new("ImageLabel", row)
+				img.Position = UDim2.new(0, 8, 0.5, -26)
+				img.Size = UDim2.new(0, 52, 0, 52)
+				img.BackgroundColor3 = Color3.fromRGB(30, 32, 36)
+				img.ScaleType = Enum.ScaleType.Crop
+				img.Image = ""
+				Corner(img, 10)
+				LoadThumbAsync(tr.thumb, "thumb_" .. tr.id, img)
+
+				local textRightPad = (leftLibMode == "Favorites") and 104 or 74
+
+				local t = Instance.new("TextLabel", row)
+				t.Position = UDim2.new(0, 68, 0, 11)
+				t.Size = UDim2.new(1, -textRightPad, 0, 22)
+				t.BackgroundTransparency = 1
+				t.Text = tr.name
+				t.TextColor3 = Color3.fromRGB(255, 255, 255)
+				t.Font = Enum.Font.GothamBold
+				t.TextSize = 15
+				t.TextXAlignment = Enum.TextXAlignment.Left
+				t.TextTruncate = Enum.TextTruncate.AtEnd
+
+				local sub = Instance.new("TextLabel", row)
+				sub.Position = UDim2.new(0, 68, 0, 36)
+				sub.Size = UDim2.new(1, -textRightPad, 0, 18)
+				sub.BackgroundTransparency = 1
+				sub.Text = tr.author ~= "" and tr.author or "MP3 Audio"
+				sub.TextColor3 = Color3.fromRGB(170, 176, 184)
+				sub.Font = Enum.Font.Gotham
+				sub.TextSize = 12
+				sub.TextTruncate = Enum.TextTruncate.AtEnd
+				sub.TextXAlignment = Enum.TextXAlignment.Left
+
+				if leftLibMode == "Favorites" then
+					local libHeartBtn = Instance.new("TextButton", row)
+					libHeartBtn.Position = UDim2.new(1, -34, 0.5, -14)
+					libHeartBtn.Size = UDim2.new(0, 28, 0, 28)
+					libHeartBtn.BackgroundTransparency = 1
+					libHeartBtn.Text = "♥"
+					libHeartBtn.TextColor3 = Color3.fromRGB(148, 216, 22)
+					libHeartBtn.Font = Enum.Font.GothamBold
+					libHeartBtn.TextSize = 18
+					libHeartBtn.MouseButton1Click:Connect(function()
+						ToggleFavorite(tr.id, tr.name, tr.author, tr.thumb, tr.dur)
+					end)
+				end
+
+				if tr.name == tr.id or tr.author == "Downloaded Audio" or tr.author == "Favorite Track" then
+					ResolveTrackMetaAsync(tr.id, function(meta)
+						if meta and meta.name and meta.name ~= "" then
+							tr.name = meta.name
+							tr.author = meta.author or tr.author
+							tr.thumb = meta.thumb or tr.thumb
+							tr.dur = meta.dur or tr.dur
+							if t and t.Parent then t.Text = tr.name end
+							if sub and sub.Parent then sub.Text = tr.author ~= "" and tr.author or "MP3 Audio" end
+						end
+					end)
+				end
+
+				row.MouseButton1Click:Connect(function()
+					local resolvedThumb = (IsDirectRobloxAsset(img.Image) and img.Image ~= "") and img.Image or tr.thumb
+					SetRightPanelOpen(true)
+					if tr.path and isfile(tr.path) then
+						PlayDownloadedFile(tr.path, {
+							id = tr.id,
+							name = tr.name,
+							author = tr.author,
+							thumb = resolvedThumb,
+							dur = tr.dur,
+						})
+					else
+						local playing = IsAnyTrackPlaying()
+						SetRightNowPlayingSong(tr.id, tr.name, tr.author, resolvedThumb, tr.dur, not playing)
+						if not playing then
+							SyncPlaybackButtons(false)
+						end
+						Notify("Not Downloaded", "Download \"" .. tostring(tr.name) .. "\" first to play", 3)
+					end
+				end)
+			end
+		end
+	end
+end
+
+for _, tabName in ipairs({ "Playlists", "Downloaded", "Favorites" }) do
+	local btn = Instance.new("TextButton", LibFilterRow)
+	btn.Size = UDim2.new(0, tabName == "Downloaded" and 104 or 82, 0, 32)
+	btn.BackgroundColor3 = tabName == leftLibMode and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(70, 74, 80)
+	btn.BackgroundTransparency = tabName == leftLibMode and 0 or 0.45
+	btn.Text = tabName
+	btn.TextColor3 = tabName == leftLibMode and Color3.fromRGB(15, 18, 20) or Color3.fromRGB(235, 238, 242)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 13
+	Corner(btn, 16)
+	libTabBtns[tabName] = btn
+	btn.MouseButton1Click:Connect(function()
+		leftLibMode = tabName
+		for k, b in pairs(libTabBtns) do
+			local active = (k == leftLibMode)
+			b.BackgroundColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(70, 74, 80)
+			b.BackgroundTransparency = active and 0 or 0.45
+			b.TextColor3 = active and Color3.fromRGB(15, 18, 20) or Color3.fromRGB(235, 238, 242)
+		end
+		RefreshLibraryList()
+	end)
+end
+
+LibFilterBox:GetPropertyChangedSignal("Text"):Connect(RefreshLibraryList)
+RefreshLibBtn.MouseButton1Click:Connect(RefreshLibraryList)
+RefreshLibraryList()
+
+local function FindDownloadedPathForSong(songId)
+	if type(songId) ~= "string" or songId == "" then return nil end
+	local p1 = "YouTube Music Player/Musics/" .. songId .. ".mp3"
+	if isfile(p1) then return p1 end
+	local p2 = "YouTube Music Player/Local Audios/" .. songId .. ".mp3"
+	if isfile(p2) then return p2 end
+	return nil
+end
+
+local function ToggleSongPlayPause(targetSong)
+	if targetSong and targetSong.id ~= "" then
+		local localPath = FindDownloadedPathForSong(targetSong.id)
+		if not localPath then
+			if not IsAnyTrackPlaying() then
+				SyncPlaybackButtons(false)
+			end
+			Notify("Not Downloaded", "Download \"" .. tostring(targetSong.name) .. "\" first to play", 3.5)
+			return
+		end
+		if downloadedHomeSound and downloadedHomeSound.Parent and downloadedHomeSound:GetAttribute("SpotibaiTrackPath") == localPath then
+			if downloadedHomeSound.IsPlaying then
+				downloadedHomeSound:Pause()
+				SetRightNowPlayingSong(targetSong.id, targetSong.name, targetSong.author, targetSong.thumb, targetSong.dur, true)
+				SyncPlaybackButtons(false)
+			else
+				downloadedHomeSound:Resume()
+				SetRightNowPlayingSong(targetSong.id, targetSong.name, targetSong.author, targetSong.thumb, targetSong.dur, true)
+				SyncPlaybackButtons(true)
+			end
+			RefreshTrackRowHighlights()
+			return
+		end
+		PlayDownloadedFile(localPath, targetSong)
+		RefreshTrackRowHighlights()
+		return
+	end
+
+	local active = SpotibaiGetActiveProgressSound()
+	if not active then
+		if currentTrackQueue[1] and currentTrackQueue[1].path then
+			PlayDownloadedFile(currentTrackQueue[1].path, currentTrackQueue[1])
+		else
+			local localTracks = GetLocalTracks()
+			if localTracks[1] then
+				PlayDownloadedFile(localTracks[1].path, localTracks[1])
+			else
+				Notify("Not Downloaded", "Download an MP3 track first to play", 3.5)
+			end
+		end
+		return
+	end
+	if active.IsPlaying then
+		active:Pause()
+		SyncPlaybackButtons(false)
+	else
+		active:Resume()
+		SyncPlaybackButtons(true)
+	end
+end
+
+BarPlay.MouseButton1Click:Connect(function()
+	ToggleSongPlayPause(CurrentPlayingSong or CurrentSelectedSong)
+end)
+
+heroListen.MouseButton1Click:Connect(function()
+	ToggleSongPlayPause(CurrentSelectedSong or CurrentPlayingSong)
+end)
+
+local shuffleEnabled = false
+local function JumpNextTrack()
+	if #currentTrackQueue == 0 then return end
+	local nextIdx = (math.max(1, currentQueueIndex) % #currentTrackQueue) + 1
+	if shuffleEnabled and #currentTrackQueue > 1 then
+		nextIdx = math.random(1, #currentTrackQueue)
+		if nextIdx == currentQueueIndex then
+			nextIdx = (nextIdx % #currentTrackQueue) + 1
+		end
+	end
+	local item = currentTrackQueue[nextIdx]
+	if item then
+		currentQueueIndex = nextIdx
+		local lp = item.path or FindDownloadedPathForSong(item.id)
+		if lp then
+			PlayDownloadedFile(lp, item)
+			RefreshTrackRowHighlights()
+		else
+			local playing = IsAnyTrackPlaying()
+			SetRightNowPlayingSong(item.id, item.name, item.author, item.thumb, item.dur, not playing)
+			if not playing then
+				SyncPlaybackButtons(false)
+			end
+			Notify("Not Downloaded", "Download \"" .. tostring(item.name) .. "\" first to play", 3)
+		end
+	end
+end
+
+BarNext.MouseButton1Click:Connect(JumpNextTrack)
+upNextCard.MouseButton1Click:Connect(JumpNextTrack)
+
+BarPrev.MouseButton1Click:Connect(function()
+	if #currentTrackQueue == 0 then return end
+	local prevIdx = currentQueueIndex - 1
+	if prevIdx < 1 then prevIdx = #currentTrackQueue end
+	local item = currentTrackQueue[prevIdx]
+	if item then
+		currentQueueIndex = prevIdx
+		local lp = item.path or FindDownloadedPathForSong(item.id)
+		if lp then
+			PlayDownloadedFile(lp, item)
+			RefreshTrackRowHighlights()
+		else
+			local playing = IsAnyTrackPlaying()
+			SetRightNowPlayingSong(item.id, item.name, item.author, item.thumb, item.dur, not playing)
+			if not playing then
+				SyncPlaybackButtons(false)
+			end
+			Notify("Not Downloaded", "Download \"" .. tostring(item.name) .. "\" first to play", 3)
+		end
+	end
+end)
+
+BarRepeat.MouseButton1Click:Connect(function()
+	playMode = (playMode == "Auto") and "Repeat" or "Auto"
+	BarRepeatIcon.ImageColor3 = playMode == "Repeat" and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(228, 232, 238)
+	Notify("Playback Mode", playMode == "Repeat" and "Looping current song" or "Auto-advance", 2)
+end)
+
+BarShuffle.MouseButton1Click:Connect(function()
+	shuffleEnabled = not shuffleEnabled
+	BarShuffleIcon.ImageColor3 = shuffleEnabled and Color3.fromRGB(148, 216, 22) or Color3.fromRGB(228, 232, 238)
+	Notify("Shuffle", shuffleEnabled and "Shuffle enabled" or "Shuffle off", 2)
+end)
+
+local draggingProg, draggingVol = false, false
+BarProg.InputBegan:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+		draggingProg = true
+	end
+end)
+BarVol.InputBegan:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+		draggingVol = true
+		local ratio = math.clamp((inp.Position.X - BarVol.AbsolutePosition.X) / math.max(1, BarVol.AbsoluteSize.X), 0, 1)
+		SetVolume(math.floor(ratio * 100 + 0.5) / 100)
+	end
+end)
+UserInputService.InputChanged:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+		if draggingVol then
+			local ratio = math.clamp((inp.Position.X - BarVol.AbsolutePosition.X) / math.max(1, BarVol.AbsoluteSize.X), 0, 1)
+			SetVolume(math.floor(ratio * 100 + 0.5) / 100)
+		elseif draggingProg then
+			local active = SpotibaiGetActiveProgressSound()
+			if active and active.TimeLength > 0 then
+				local ratio = math.clamp((inp.Position.X - BarProg.AbsolutePosition.X) / math.max(1, BarProg.AbsoluteSize.X), 0, 0.999)
+				BarFill.Size = UDim2.new(ratio, 0, 1, 0)
+				BarTimeA.Text = FormatTime(ratio * active.TimeLength)
+			end
+		end
+	end
+end)
+UserInputService.InputEnded:Connect(function(inp)
+	if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+		if draggingProg then
+			draggingProg = false
+			local active = SpotibaiGetActiveProgressSound()
+			if active and active.TimeLength > 0 then
+				local ratio = math.clamp((inp.Position.X - BarProg.AbsolutePosition.X) / math.max(1, BarProg.AbsoluteSize.X), 0, 0.999)
+				active.TimePosition = ratio * active.TimeLength
+			end
+		end
+		draggingVol = false
+	end
+end)
+
+local mutedVolBackup = 1
+BarVolIcon.MouseButton1Click:Connect(function()
+	local cur = tonumber(VolumeBox.Text) or 1
+	if cur > 0 then
+		mutedVolBackup = cur
+		SetVolume(0)
+	else
+		SetVolume(mutedVolBackup > 0 and mutedVolBackup or 1)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(0.15)
+		local active = SpotibaiGetActiveProgressSound()
+		if active and active.TimeLength > 0 and not draggingProg then
+			local r = math.clamp(active.TimePosition / active.TimeLength, 0, 1)
+			BarFill.Size = UDim2.new(r, 0, 1, 0)
+			BarTimeA.Text = FormatTime(active.TimePosition)
+			BarTimeT.Text = FormatTime(active.TimeLength)
+		end
+	end
+end)
+
+local function SetCenterTabDiscover(isDiscover)
+	CenterFilterAll.BackgroundColor3 = isDiscover and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(52, 55, 61)
+	CenterFilterAll.TextColor3 = isDiscover and Color3.fromRGB(15, 15, 18) or Color3.fromRGB(235, 238, 242)
+	CenterFilterDL.BackgroundColor3 = isDiscover and Color3.fromRGB(52, 55, 61) or Color3.fromRGB(255, 255, 255)
+	CenterFilterDL.TextColor3 = isDiscover and Color3.fromRGB(235, 238, 242) or Color3.fromRGB(15, 15, 18)
+end
+
+DockHome.MouseButton1Click:Connect(function()
+	SetActiveDock(DockHome)
+	SetCenterTabDiscover(true)
+	HomeStage.Visible = true
+	EqStage.Visible = false
+	LoadDiscoverTracks("top music hits")
+end)
+
+DockSearch.MouseButton1Click:Connect(function()
+	SetActiveDock(DockSearch)
+	HomeStage.Visible = true
+	EqStage.Visible = false
+	HomeBox:CaptureFocus()
+end)
+
+DockLibrary.MouseButton1Click:Connect(function()
+	SetActiveDock(DockLibrary)
+	SetCenterTabDiscover(false)
+	HomeStage.Visible = true
+	EqStage.Visible = false
+	RenderTrackRows(GetLocalTracks(), "Downloaded Library", false)
+end)
+
+DockEq.MouseButton1Click:Connect(function()
+	SetActiveDock(DockEq)
+	HomeStage.Visible = false
+	EqStage.Visible = true
+end)
+
+CenterFilterAll.MouseButton1Click:Connect(function()
+	SetCenterTabDiscover(true)
+	LoadDiscoverTracks("music")
+end)
+
+CenterFilterDL.MouseButton1Click:Connect(function()
+	SetCenterTabDiscover(false)
+	RenderTrackRows(GetLocalTracks(), "Downloaded MP3s", false)
+end)
+
+HomeBox.FocusLost:Connect(function(enter)
+	local q = (HomeBox.Text or ""):match("^%s*(.-)%s*$")
+	if q ~= "" then
+		SetCenterTabDiscover(true)
+		HomeStage.Visible = true
+		EqStage.Visible = false
+		LoadDiscoverTracks(q)
+	end
+end)
+
+MinimizeBtn.MouseButton1Click:Connect(function()
+	frame.Visible = false
+	imageButton.Visible = true
+end)
+
+imageButton.MouseButton1Click:Connect(function()
+	if imageButton:GetAttribute("Blocked") then return end
+	if imageButton:GetAttribute("Moved") then
+		imageButton:SetAttribute("Moved", false)
+		return
+	end
+	imageButton.Visible = false
+	frame.Visible = true
+end)
+
+GuiService.MenuOpened:Connect(function()
+	if frame.Visible then
+		frame.Visible = false
+		imageButton.Visible = true
+	end
+end)
+
+LoadDiscoverTracks("top music hits")
+frame.Visible = true
